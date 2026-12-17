@@ -2,7 +2,7 @@
 
 > **Deploying on Vercel?** See [DEPLOY-VERCEL.md](DEPLOY-VERCEL.md).
 
-Event: Friday, 18 December 2026 • Lighthouse Beach, Tarkwa Bay, Lagos • NIWA Jetty **before 5 PM WAT** for the boat transfer • Rave starts 9 PM WAT. 85 complimentary passes, one per attendee. No payment details or gateway are needed for this ₦0 checkout.
+Event: Wednesday, 23 December 2026 • Lighthouse Beach, Tarkwa Bay, Lagos • NIWA Jetty **before 5 PM WAT** for the boat transfer • Rave starts 9 PM WAT. 85 complimentary passes, one per attendee. No payment details or gateway are needed for this ₦0 checkout.
 
 ## Run locally (macOS / Windows / Linux)
 Install Node.js **22.13 or later** (Node 22 LTS recommended), then open your terminal in this folder:
