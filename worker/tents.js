@@ -2,13 +2,19 @@ import {emailConfigured, sendEmail} from './email.js';
 
 const tokenPattern = /^[a-f0-9]{64}$/;
 const referencePattern = /^tent-[a-f0-9]{32}$/;
-const activeBookings = "status IN ('initializing','pending','paid','review')";
+const reservedIds = `(SELECT COALESCE(SUM(COALESCE(m.quantity,1)),0)
+  FROM tent_bookings b LEFT JOIN tent_manual_payments m ON b.token=m.booking_token
+  WHERE b.status IN ('initializing','pending','paid','review'))`;
+const ORGANIZER_WHATSAPP = '2349034737321';
+const MAX_TENTS_PER_BOOKING = 100;
 const TENT = Object.freeze({
   name:'ECSTASY tent',
   price:1500000,
   instructions:'Includes a bed, two pillows and a blanket.',
 });
-const tentId = number => number == null ? null : String(number).padStart(4, '0');
+const quantityOf = row => Number(row.quantity ?? 1);
+const idsFor = row => row.tent_number == null ? [] :
+  Array.from({length:quantityOf(row)}, (_, index) => String(Number(row.tent_number) + index).padStart(4, '0'));
 const date = () => new Date().toISOString();
 const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
 const formatPrice = kobo => new Intl.NumberFormat('en-NG', {style:'currency', currency:'NGN'}).format(kobo / 100);
@@ -18,17 +24,36 @@ function settings(env) {
     (env.VERCEL_ENV === 'preview' && env.TENT_TEST_MODE === '1' && env.VERCEL_BRANCH_URL
       ? 'https://' + env.VERCEL_BRANCH_URL : '');
   if (!origin || !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin)) return null;
-  return {...TENT, origin};
+  return {...TENT, origin, method:env.TENT_PAYMENT_METHOD || 'whatsapp_transfer'};
 }
 
 const whatsappEnabled = env => Boolean(env.BREVO_API_KEY && env.TENT_BREVO_WHATSAPP === '1');
 const originFor = (req, env) => settings(env)?.origin || new URL(req.url).origin;
 const confirmationURL = (origin, token) => origin + '/tent/' + token;
-const findBooking = (db, token) => db.prepare('SELECT * FROM tent_bookings WHERE token=?').bind(token).first();
+const findBooking = (db, token) => db.prepare(`SELECT b.*, m.quantity, m.verified_reference
+  FROM tent_bookings b LEFT JOIN tent_manual_payments m ON m.booking_token=b.token WHERE b.token=?`).bind(token).first();
+
+export async function ticketTentBookings(db, reference) {
+  const rows = await db.prepare(`SELECT b.token,b.status,b.payment_reference,b.tent_number,b.amount_kobo,m.quantity
+    FROM tent_bookings b JOIN tent_manual_payments m ON m.booking_token=b.token
+    WHERE b.ticket_reference=? ORDER BY b.created_at DESC`).bind(reference).all();
+  return rows.results.map(row => ({
+    status:row.status, reference:row.payment_reference, quantity:quantityOf(row), amount:row.amount_kobo,
+    tentIds:idsFor(row), path:'/tent/'+row.token,
+  }));
+}
 
 function publicBooking(row) {
+  const tentIds = idsFor(row);
+  const quantity = quantityOf(row);
+  let whatsappUrl = null;
+  if (row.quantity != null && row.status === 'pending') {
+    const message = `Hi, I would like to book ${quantity} ${quantity === 1 ? 'tent' : 'tents'} for Ecstasy.\nBooking reference ${row.payment_reference}.`;
+    whatsappUrl = 'https://wa.me/' + ORGANIZER_WHATSAPP + '?text=' + encodeURIComponent(message);
+  }
   return {
-    status:row.status, name:row.offer_name, amount:row.amount_kobo, tentId:tentId(row.tent_number),
+    status:row.status, name:row.offer_name, amount:row.amount_kobo, tentId:tentIds[0] || null, tentIds,
+    reference:row.payment_reference, quantity, whatsappUrl,
     instructions:row.status === 'paid' ? row.instructions : null,
     checkoutUrl:row.status === 'pending' ? row.checkout_url : null,
     emailStatus:row.email_status, whatsappStatus:row.whatsapp_status,
@@ -56,20 +81,22 @@ async function deliver(env, row, origin, channel) {
   const started = date();
   const claimed = await env.DB.prepare(`UPDATE tent_bookings
     SET ${channel}_status='sending', ${channel}_updated_at=?
-    WHERE token=? AND status='paid' AND ${channel}_status='pending'`)
+    WHERE token=? AND status='paid' AND ${channel}_status IN ('pending','not_configured')`)
     .bind(started, row.token).run();
   if (!claimed.meta.changes) return;
-  const id = tentId(row.tent_number);
+  const ids = idsFor(row).join(', ');
+  const quantity = quantityOf(row);
   const url = confirmationURL(origin, row.token);
   const amount = formatPrice(row.amount_kobo);
   let status = 'submitted';
   try {
     if (channel === 'email') {
       await sendEmail(env, {
-        to:row.email, subject:'ECSTASY RAVE tent confirmed · ' + id, key:'tent-' + row.payment_reference,
-        html:`<h1>Your ECSTASY tent is confirmed</h1><p>Hi ${escape(row.name)},</p>
-          <p>${escape(row.offer_name)}<br><strong>Tent ID ${id}</strong><br>Paid ${escape(amount)}</p>
-          <p>${escape(row.instructions).replaceAll('\n', '<br>')}</p>
+        to:row.email, subject:'ECSTASY RAVE tent booking confirmed · ' + row.payment_reference, key:'tent-' + row.payment_reference,
+        html:`<h1>Your ECSTASY tent booking is confirmed</h1><p>Thanks for booking, ${escape(row.name)}.</p>
+          <p>Booking ${escape(row.payment_reference)}<br>${quantity} ${quantity === 1 ? 'tent' : 'tents'}<br>
+          <strong>${quantity === 1 ? 'Tent ID' : 'Tent IDs'} ${ids}</strong><br>Paid ${escape(amount)}</p>
+          <p>Each tent includes a bed, two pillows and a blanket.</p>
           <p><a href="${escape(url)}">View your private tent confirmation</a></p>`,
       }, fetch);
     } else {
@@ -78,7 +105,10 @@ async function deliver(env, row, origin, channel) {
         body:JSON.stringify({
           event_name:'ecstasy_tent_paid',
           identifiers:{whatsapp_id:row.phone},
-          event_properties:{tent_id:id, tent_name:row.offer_name, amount, instructions:row.instructions, booking_url:url},
+          event_properties:{
+            tent_id:ids, tent_ids:ids, quantity, tent_name:row.offer_name, amount, instructions:row.instructions,
+            booking_reference:row.payment_reference, booking_url:url,
+          },
         }),
         signal:AbortSignal.timeout(10000),
       });
@@ -103,15 +133,18 @@ async function fulfill(env, row, transaction, origin, ctx) {
   // SQLite serializes this write. ID selection and assignment are one statement,
   // so a return page and repeated webhook can never allocate two IDs to one tent.
   await env.DB.prepare(`UPDATE tent_bookings SET status='paid', paid_at=?,
-    tent_number=(SELECT COALESCE(MAX(tent_number),0)+1 FROM tent_bookings), checkout_url=NULL
+    tent_number=(SELECT COALESCE(MAX(b.tent_number+COALESCE(m.quantity,1)-1),0)+1
+      FROM tent_bookings b LEFT JOIN tent_manual_payments m ON b.token=m.booking_token), checkout_url=NULL
     WHERE token=? AND status IN ('pending','review')`).bind(date(), row.token).run();
   const paid = await findBooking(env.DB, row.token);
-  if (paid.status === 'paid') {
-    const work = Promise.allSettled(['email','whatsapp'].map(channel => deliver(env, paid, origin, channel)));
-    if (ctx?.waitUntil) ctx.waitUntil(work);
-    else await work;
-  }
+  if (paid.status === 'paid') await notifyBuyer(env, paid, origin, ctx);
   return paid;
+}
+
+async function notifyBuyer(env, row, origin, ctx) {
+  const work = Promise.allSettled(['email','whatsapp'].map(channel => deliver(env, row, origin, channel)));
+  if (ctx?.waitUntil) ctx.waitUntil(work);
+  else await work;
 }
 
 async function verify(env, row, origin, ctx) {
@@ -159,12 +192,15 @@ export async function tentAPI(req, env, ctx, path, helpers) {
   const matchingMode = env.VERCEL_ENV === 'production' ? key?.startsWith('sk_live_')
     : env.VERCEL_ENV === 'preview' ? env.TENT_TEST_MODE === '1' && key?.startsWith('sk_test_')
     : Boolean(key);
-  const salesOpen = env.TENT_BOOKING_OPEN === '1' && offer && matchingMode;
+  const bankTransfer = offer?.method === 'whatsapp_transfer';
+  const salesOpen = env.TENT_BOOKING_OPEN === '1' && offer &&
+    (bankTransfer ? (env.VERCEL_ENV !== 'preview' || env.TENT_TEST_MODE === '1')
+      : offer.method === 'paystack' && matchingMode);
   if (path === '/api/tents/status' && req.method === 'GET') {
     if (!salesOpen) return json({open:false});
     return json({
       open:true, name:offer.name, amount:offer.price, instructions:offer.instructions,
-      whatsapp:whatsappEnabled(env),
+      whatsapp:bankTransfer || whatsappEnabled(env), method:offer.method, maxQuantity:bankTransfer ? MAX_TENTS_PER_BOOKING : 1,
     });
   }
   if (path === '/api/tents/checkout' && req.method === 'POST') {
@@ -175,34 +211,47 @@ export async function tentAPI(req, env, ctx, path, helpers) {
       return fail('Enter the private link from your ECSTASY ticket.');
     }
     if (input.privacy !== true || input.website) return fail('Accept the booking and contact information notice.');
-    if (input.amount !== offer.price) return fail('The tent price has changed. Reload before paying.', 409);
+    const quantity = bankTransfer ? input.quantity : 1;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_TENTS_PER_BOOKING) {
+      return fail('Choose a valid number of tents.');
+    }
+    if (input.amount !== offer.price * quantity) return fail('The tent total changed. Reload before continuing.', 409);
     await expireUnopenedCheckouts(env.DB);
     const existing = await findBooking(env.DB, input.token);
     if (existing) return json(publicBooking(existing));
     if (!(await rateLimit(req, env, 'tent', 10))) return fail('Too many checkout attempts. Try again later.', 429);
 
-    const reference = 'tent-' + bytesHex(16);
+    const reference = bankTransfer ? 'TR' + bytesHex(5).toUpperCase() : 'tent-' + bytesHex(16);
     // Use the confirmed pass as proof and reuse the contact information on it.
     // Guard the write against cancellation and the finite four-digit ID space.
     const emailStatus = emailConfigured(env) ? 'pending' : 'not_configured';
     const whatsappStatus = input.whatsapp !== true ? 'opted_out' : whatsappEnabled(env) ? 'pending' : 'not_configured';
-    const row = await env.DB.prepare(`
+    const createBooking = env.DB.prepare(`
       INSERT INTO tent_bookings (token,payment_reference,ticket_reference,name,email,phone,whatsapp_opt_in,
         offer_name,instructions,amount_kobo,status,created_at,email_status,whatsapp_status)
-      SELECT ?,?,reference,name,email,phone,?,?,?,?,'initializing',?,?,?
+      SELECT ?,?,reference,name,email,phone,?,?,?,?,?,?,?,?
       FROM reservations WHERE token=? AND status='confirmed'
-        AND (SELECT COUNT(*) FROM tent_bookings WHERE ${activeBookings}) < 9999
-      ON CONFLICT DO NOTHING RETURNING email`)
-      .bind(input.token, reference, input.whatsapp === true ? 1 : 0, offer.name, offer.instructions, offer.price,
-        date(), emailStatus, whatsappStatus, input.ticketToken).first();
+        AND ${reservedIds} + ? <= 9999
+      ON CONFLICT DO NOTHING`)
+      .bind(input.token, reference, input.whatsapp === true ? 1 : 0, offer.name, offer.instructions, offer.price * quantity,
+        bankTransfer ? 'pending' : 'initializing', date(), emailStatus, whatsappStatus, input.ticketToken, quantity);
+    if (bankTransfer) {
+      const recordQuantity = env.DB.prepare(`INSERT INTO tent_manual_payments(booking_token,quantity)
+        SELECT token,? FROM tent_bookings WHERE token=? AND payment_reference=?`)
+        .bind(quantity, input.token, reference);
+      await env.DB.batch([createBooking, recordQuantity]);
+    } else {
+      await createBooking.run();
+    }
+    const row = await findBooking(env.DB, input.token);
     if (!row) {
-      const attempt = await findBooking(env.DB, input.token);
-      if (attempt) return json(publicBooking(attempt));
       const ticket = await env.DB.prepare("SELECT 1 FROM reservations WHERE token=? AND status='confirmed'")
         .bind(input.ticketToken).first();
       if (!ticket) return fail('This link does not match an active ECSTASY ticket.', 403);
       return fail('No more tent IDs are available. Contact the organizer.', 409);
     }
+    if (row.payment_reference !== reference) return json(publicBooking(row));
+    if (bankTransfer) return json(publicBooking(row), 201);
     try {
       const transaction = await paystack(env, 'initialize', {
         email:row.email, amount:String(offer.price), currency:'NGN', reference,
@@ -235,7 +284,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
     }
     return json({ok:true});
   }
-  const receipt = path.match(/^\/api\/tents\/([a-f0-9]{64})(\/verify)?$/);
+  const receipt = path.match(/^\/api\/tents\/([a-f0-9]{64})(?:\/(verify))?$/);
   if (receipt) {
     let row = await findBooking(env.DB, receipt[1]);
     if (!row) return fail('Tent booking not found.', 404);
@@ -246,9 +295,9 @@ export async function tentAPI(req, env, ctx, path, helpers) {
       }
       return json(publicBooking(row));
     }
-    if (receipt[2] && req.method === 'POST') {
+    if (receipt[2] === 'verify' && req.method === 'POST') {
       await body(req);
-      if (row.status === 'pending' && env.PAYSTACK_SECRET_KEY) {
+      if (row.status === 'pending' && referencePattern.test(row.payment_reference) && env.PAYSTACK_SECRET_KEY) {
         if (!(await rateLimit(req, env, 'tent-verify', 30))) return fail('Too many payment checks. Try again later.', 429);
         try { row = await verify(env, row, originFor(req, env), ctx); }
         catch { return fail('Payment verification is temporarily unavailable. Check again shortly.', 502); }
@@ -260,25 +309,55 @@ export async function tentAPI(req, env, ctx, path, helpers) {
 }
 
 const adminColumns = ['tent_id','ticket_reference','name','email','phone','offer_name','amount_kobo','status','payment_reference','created_at','paid_at','email_status','whatsapp_status'];
-export async function tentAdmin(req, env, ctx, path, {json, fail, body, headers, csvCell}) {
+const manualColumns = ['verified_reference','verified_by'];
+export async function tentAdmin(req, env, ctx, path, {json, fail, body, headers, csvCell, owner}) {
   if ((path === '/api/admin/tents' || path === '/api/admin/tents/export') && req.method === 'GET') {
-    const fields = adminColumns.map(field => field === 'tent_id' ? 'tent_number' : field).join(',');
-    const rows = await env.DB.prepare('SELECT token AS id,' + fields + ' FROM tent_bookings ORDER BY created_at DESC').all();
-    const bookings = rows.results.map(({tent_number, ...row}) => ({...row, tent_id:tentId(tent_number)}));
+    const fields = adminColumns.map(field => 'b.' + (field === 'tent_id' ? 'tent_number' : field));
+    const manualFields = manualColumns.map(field => 'm.' + field);
+    const rows = await env.DB.prepare(`SELECT b.token AS id,m.quantity,${[...fields,...manualFields].join(',')}
+      FROM tent_bookings b LEFT JOIN tent_manual_payments m ON b.token=m.booking_token
+      ORDER BY CASE WHEN b.status='pending' AND m.quantity IS NOT NULL THEN 0 ELSE 1 END, b.created_at DESC`).all();
+    const bookings = rows.results.map(({tent_number, ...row}) => {
+      const tentIds=idsFor({...row,tent_number});
+      return {...row, method:row.quantity == null ? 'paystack' : 'whatsapp_transfer',
+        quantity:quantityOf(row), tent_ids:tentIds, tent_id:tentIds[0] || null};
+    });
     if (path === '/api/admin/tents') {
       return json({bookings, email:emailConfigured(env), whatsapp:whatsappEnabled(env)});
     }
-    const csv = [adminColumns.join(','), ...bookings.map(row => adminColumns.map(field => csvCell(row[field])).join(','))].join('\r\n');
+    const columns = [...adminColumns,'quantity','method','tent_ids',...manualColumns];
+    const csv = [columns.join(','), ...bookings.map(row => columns.map(field => csvCell(row[field])).join(','))].join('\r\n');
     return new Response('\ufeff' + csv, {headers:{...headers,'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="ecstasy-tent-bookings.csv"'}});
   }
-  const action = path.match(/^\/api\/admin\/tents\/([a-f0-9]{64})\/(email|whatsapp|verify)$/);
+  const action = path.match(/^\/api\/admin\/tents\/([a-f0-9]{64})\/(email|whatsapp|verify|approve-transfer)$/);
   if (action && req.method === 'POST') {
-    await body(req);
+    const data = await body(req);
     const [, id, channel] = action;
     const row = await findBooking(env.DB, id);
     if (!row) return fail('Tent booking not found.', 404);
+    if (channel === 'approve-transfer') {
+      if (row.quantity == null) return fail('This is not a manual transfer booking.', 409);
+      const reference = typeof data.bankReference === 'string' && data.bankReference.length <= 120
+        ? data.bankReference.trim().replace(/[\s-]/g,'').toUpperCase() : '';
+      if (!/^[A-Z0-9]{6,100}$/.test(reference) || data.creditConfirmed !== true) {
+        return fail('Enter the bank’s unique credit reference and confirm receipt of the full amount.');
+      }
+      try {
+        await env.DB.prepare(`UPDATE tent_manual_payments SET verified_reference=?,verified_at=?,verified_by=?
+          WHERE booking_token=? AND verified_reference IS NULL
+          AND EXISTS (SELECT 1 FROM tent_bookings WHERE token=? AND status='pending' AND tent_number IS NULL)`)
+          .bind(reference,date(),owner,id,id).run();
+      } catch (error) {
+        if (!/unique.+tent_manual_payments\.verified_reference/i.test(String(error))) throw error;
+        return fail('This bank credit has already been used for another booking.', 409);
+      }
+      const paid = await findBooking(env.DB, id);
+      if (paid.status !== 'paid' || paid.verified_reference !== reference) return fail('This booking is already processed or unavailable.', 409);
+      await notifyBuyer(env, paid, originFor(req, env), ctx);
+      return json({status:'paid',tentIds:idsFor(paid)});
+    }
     if (channel === 'verify') {
-      if (!env.PAYSTACK_SECRET_KEY || !['pending','review'].includes(row.status)) return fail('This payment cannot be checked.', 409);
+      if (!referencePattern.test(row.payment_reference) || !env.PAYSTACK_SECRET_KEY || !['pending','review'].includes(row.status)) return fail('This payment cannot be checked.', 409);
       const result = await verify(env, row, originFor(req, env), ctx);
       return json({status:result.status});
     }

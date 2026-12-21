@@ -11,7 +11,17 @@ export function makeDB(filename=':memory:'){
     try{database.exec(fs.readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));database.prepare('INSERT INTO _local_migrations VALUES (?)').run(file);database.exec('COMMIT')}catch(e){database.exec('ROLLBACK');throw e}
   }
   function prepare(sql,values=[]){
-    return {bind(...args){return prepare(sql,args)},async first(){return database.prepare(sql).get(...values)||null},async all(){return {results:database.prepare(sql).all(...values)}},async run(){const r=database.prepare(sql).run(...values);return {meta:{changes:Number(r.changes)}}}};
+    return {query:{sql,values},bind(...args){return prepare(sql,args)},async first(){return database.prepare(sql).get(...values)||null},async all(){return {results:database.prepare(sql).all(...values)}},async run(){const r=database.prepare(sql).run(...values);return {meta:{changes:Number(r.changes)}}}};
   }
-  return {prepare,close:()=>database.close()};
+  return {prepare,async batch(statements){
+    database.exec('BEGIN');
+    try {
+      const results=statements.map(({query:{sql,values}})=>database.prepare(sql).run(...values));
+      database.exec('COMMIT');
+      return results;
+    } catch(error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  },close:()=>database.close()};
 }

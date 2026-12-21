@@ -38,6 +38,48 @@ open checkout from their pass or paste their private ticket link on `/tents`.
 A verified payment creates a unique four-digit tent ID. Organizers can find
 purchases and export a CSV under **Tent bookings** in `/admin`.
 
+### WhatsApp booking and manual bank transfer
+
+Set `TENT_PAYMENT_METHOD=whatsapp_transfer`, `TENT_PUBLIC_ORIGIN`, and
+`TENT_BOOKING_OPEN=1` in the target environment. A preview must use
+`TENT_TEST_MODE=1` and an isolated Turso database. Preview suppresses actual
+email and WhatsApp confirmations.
+
+The buyer provides their active ticket and selects up to 100 tents per
+booking. Checkout saves the total at ₦15,000 per tent and opens a prefilled
+WhatsApp chat with the organizer at +234 903 473 7321. The buyer taps Send.
+Share the receiving account details privately in that conversation.
+
+In **Tent Bookings → Review transfer**, check the incoming credit in your
+bank's transaction history. Match the amount and the booking reference from
+WhatsApp. Enter the unique credit reference from the receiving bank and
+approve. Use the same type of bank reference for every approval. The database
+accepts it once and assigns one ID per tent. The private ticket and booking
+receipt show the updated payment status and all assigned IDs.
+
+### Confirmation delivery
+
+Email uses the existing transactional sender. To send WhatsApp confirmations,
+link a WhatsApp Business sender to Brevo and create an approved Utility
+template. Use an immediate WhatsApp action in the automation triggered by
+`ecstasy_tent_paid`. Allow the contact to enter again for a separate booking.
+Enable `TENT_BREVO_WHATSAPP=1` after testing the sender, the automation, and the
+template with a controlled number. Buyers opt in on the booking form.
+
+Use `params.tent_ids` in the template to include every ID, for example:
+
+> Thank you for booking with ECSTASY. We received {{ params.amount }} for your
+> tent booking. Your tent IDs are {{ params.tent_ids }}. Each tent includes a
+> bed, two pillows and a blanket. View your booking at {{ params.booking_url }}.
+
+The event also includes `params.quantity`, `params.booking_reference`, and
+`params.instructions`. Verify that the automation resolves the recipient from
+the WhatsApp number on the ticket and that the approved message includes all
+IDs for a multi-tent booking. The dashboard's **queued** status means Brevo
+accepted the event. Check Brevo for actual WhatsApp delivery.
+
+### Paystack
+
 1. Set `TENT_PUBLIC_ORIGIN` to the HTTPS origin for that environment and
    `PAYSTACK_SECRET_KEY` as a server-only variable. Set Paystack's webhook URL
    to that origin followed by `/api/tents/webhook`. If using a separate Paystack
@@ -46,20 +88,9 @@ purchases and export a CSV under **Tent bookings** in `/admin`.
    `TENT_TEST_DATABASE_AUTH_TOKEN` to the tent branch. The app uses that database
    for the entire preview and uses the Vercel branch URL as the default callback
    origin. Real email and WhatsApp delivery are disabled in this preview.
-2. The website reuses the configured transactional email sender. To enable
-   WhatsApp, connect the WhatsApp Business number in Brevo and use an approved
-   Utility template in a custom-event automation triggered by
-   `ecstasy_tent_paid`. Template variables are `params.tent_id`,
-   `params.tent_name`, `params.amount`, `params.instructions`, and
-   `params.booking_url`. Verify that the automation resolves the recipient
-   from the WhatsApp number and uses the event fields, then enable
-   `TENT_BREVO_WHATSAPP=1`. The dashboard's **queued** status means Brevo
-   accepted the event. Check Brevo for actual WhatsApp delivery.
-3. Set `TENT_BOOKING_OPEN=1` in the isolated test environment, redeploy, and
-   test Paystack's callback and webhook, the customer confirmation, and the
-   CSV. Check the messaging channels separately using controlled recipient
-   addresses. Enable production sales after confirming the offer and reviewing
-   any outstanding test or payment reconciliation issues.
+2. Set `TENT_PAYMENT_METHOD=paystack` and `TENT_BOOKING_OPEN=1` in the isolated
+   test environment, redeploy, and check Paystack's callback and webhook. For
+   production, set the live key before opening sales.
 
 Buyers can resume a pending Paystack checkout from their private confirmation
 page. The dashboard can recheck Paystack and retry failed notifications. Keep

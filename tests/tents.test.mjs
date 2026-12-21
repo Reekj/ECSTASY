@@ -9,7 +9,7 @@ test('ticket proof, signed payments, unique tent IDs, notifications and private 
   t.after(()=>DB.close());
   const env = {
     DB, LOCAL_DEV:'1', LOCAL_ADMIN_TOKEN:'tent-test-organizer',
-    TENT_BOOKING_OPEN:'1',
+    TENT_BOOKING_OPEN:'1', TENT_PAYMENT_METHOD:'paystack',
     TENT_PUBLIC_ORIGIN:'https://fixture.example', PAYSTACK_SECRET_KEY:'synthetic-secret',
     BREVO_API_KEY:'synthetic-brevo', BREVO_SENDER_EMAIL:'organizer@example.com',
     TENT_BREVO_WHATSAPP:'1',
@@ -112,4 +112,90 @@ test('ticket proof, signed payments, unique tent IDs, notifications and private 
   assert.match(csv,/"0001","EYC-0000000000","Fixture Buyer"/);
   assert.match(csv,/"0002","EYC-0000000001","Fixture Buyer"/);
   assert.doesNotMatch(csv,/a{64}|b{64}|c{64}/);
+});
+
+test('WhatsApp requests update the ticket and manual approvals assign one ID per tent',async t=>{
+  const DB=makeDB();
+  t.after(()=>DB.close());
+  const env={
+    DB,LOCAL_DEV:'1',LOCAL_ADMIN_TOKEN:'tent-fixture-organizer',
+    TENT_BOOKING_OPEN:'1',TENT_PAYMENT_METHOD:'whatsapp_transfer',
+    TENT_PUBLIC_ORIGIN:'https://fixture.example',
+    BREVO_API_KEY:'fixture-api',BREVO_SENDER_EMAIL:'organizer@example.com',TENT_BREVO_WHATSAPP:'1',
+    PAYSTACK_SECRET_KEY:'must-never-be-used-for-bank-transfers',
+  };
+  const ticketToken='1'.repeat(64);
+  await DB.prepare('INSERT INTO reservations(id,reference,token,name,email,phone,arrival_ack,privacy_ack,created_at) VALUES (?,?,?,?,?,?,1,1,?)')
+    .bind('fixture-ticket','EYC-0000001234',ticketToken,'Test Buyer','buyer@example.com','+2348012345678',new Date().toISOString()).run();
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async (url,{body})=>{
+    assert.ok(url.endsWith('/smtp/email')||url.endsWith('/v3/events'));
+    sent.push(JSON.parse(body));
+    return url.endsWith('/smtp/email')?Response.json({messageId:'fixture-email'}):new Response(null,{status:204});
+  });
+  const request=(path,body,admin=false)=>handleAPI(new Request('https://fixture.example'+path,{
+    method:body?'POST':'GET',body:body&&JSON.stringify(body),
+    headers:{...(body?{'Content-Type':'application/json'}:{}),...(admin?{'x-ecstasy-local-admin':env.LOCAL_ADMIN_TOKEN}:{})},
+  }),env);
+  const urls=['a','b'].map(letter=>'/api/tents/'+letter.repeat(64));
+  const destinations=['a','b'].map(letter=>'/api/admin/tents/'+letter.repeat(64)+'/approve-transfer');
+  const credit={bankReference:'BANK-CREDIT-00001',creditConfirmed:true};
+
+  const checkout=(letter,overrides={})=>request('/api/tents/checkout',{
+    token:letter.repeat(64),ticketToken,privacy:true,whatsapp:true,quantity:3,amount:4500000,...overrides,
+  });
+  const pass=async()=>(await request('/api/ticket/'+ticketToken)).json();
+  assert.equal((await (await request('/api/tents/status')).json()).method,'whatsapp_transfer');
+  assert.equal((await checkout('f',{ticketToken:'0'.repeat(64)})).status,403);
+  assert.equal((await checkout('f',{quantity:0})).status,400);
+  assert.equal((await checkout('f',{amount:1500000})).status,409);
+  for(const letter of ['a','b']){
+    const response=await checkout(letter);
+    assert.equal(response.status,201);
+    const booking=await response.json();
+    assert.equal(booking.status,'pending');
+    assert.deepEqual(booking.tentIds,[]);
+    assert.equal(booking.checkoutUrl,null);
+    assert.equal(booking.amount,4500000);
+    const handoff=new URL(booking.whatsappUrl);
+    assert.equal(handoff.origin,'https://wa.me');
+    assert.equal(handoff.pathname,'/2349034737321');
+    assert.equal(handoff.searchParams.get('text'),
+      'Hi, I would like to book 3 tents for Ecstasy.\nBooking reference '+booking.reference+'.');
+  }
+  assert.equal((await checkout('a')).status,200);
+  const pending=(await pass()).tentBookings;
+  assert.equal(pending.length,2);
+  assert.ok(pending.every(booking=>booking.status==='pending'&&booking.quantity===3&&booking.tentIds.length===0));
+  assert.equal(sent.length,0);
+  assert.equal((await request(destinations[0],credit)).status,401);
+  assert.equal((await request(destinations[0],{...credit,creditConfirmed:false},true)).status,400);
+  assert.equal((await (await request(urls[0]+'/verify',{})).json()).status,'pending');
+
+  const results=await Promise.all(destinations.map((url,index)=>request(url,{
+    ...credit,bankReference:index===0?'bank credit 00001':credit.bankReference,
+  },true)));
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  const winner=results.findIndex(response=>response.ok);
+  const loser=1-winner;
+  assert.match((await results[loser].json()).error,/already been used/);
+  const paid=await (await request(urls[winner])).json();
+  assert.deepEqual(paid.tentIds,['0001','0002','0003']);
+  assert.equal(paid.whatsappUrl,null);
+  assert.equal((await (await request(urls[loser])).json()).tentId,null);
+  assert.equal(sent.length,2);
+  assert.match(sent.find(message=>message.htmlContent).htmlContent,/Tent IDs 0001, 0002, 0003/);
+  assert.equal(sent.find(message=>message.event_name).event_properties.tent_ids,'0001, 0002, 0003');
+  assert.equal(sent.find(message=>message.event_name).event_properties.quantity,3);
+  assert.equal((await request(destinations[winner],credit,true)).status,200);
+  assert.equal(sent.length,2);
+  const next=await request(destinations[loser],{...credit,bankReference:'BANK-CREDIT-00002'},true);
+  assert.deepEqual((await next.json()).tentIds,['0004','0005','0006']);
+  const tickets=(await pass()).tentBookings;
+  assert.ok(tickets.every(booking=>booking.status==='paid'));
+  assert.deepEqual(tickets.flatMap(booking=>booking.tentIds).sort(),['0001','0002','0003','0004','0005','0006']);
+  const csv=await (await request('/api/admin/tents/export',undefined,true)).text();
+  assert.match(csv,/BANKCREDIT00001/);
+  assert.match(csv,/BANKCREDIT00002/);
+  assert.match(csv,/0004,0005,0006/);
 });

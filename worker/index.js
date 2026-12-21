@@ -3,7 +3,7 @@ import {PDFDocument,StandardFonts,rgb} from 'pdf-lib';
 import {EVENT} from './event.js';
 import {LOGO_PNG_BASE64} from './logo.js';
 import {emailConfigured,sendEmail} from './email.js';
-import {tentAPI,tentAdmin} from './tents.js';
+import {tentAPI,tentAdmin,ticketTentBookings} from './tents.js';
 const headers = {'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow'};
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{...headers,'Content-Type':'application/json; charset=utf-8'}});
 const fail=(message,status=400)=>json({error:message},status);
@@ -191,7 +191,7 @@ async function admin(req,env,ctx,path){
   const owner=auth(req,env);
   if(path==='/api/admin/session'&&req.method==='GET')return json({authorized:Boolean(owner),signedIn:Boolean(req.headers.get('oai-authenticated-user-id')),local:Boolean(adminToken(env))});
   if(!owner)return fail('Organizer access required.',401);
-  if(path==='/api/admin/tents'||path.startsWith('/api/admin/tents/'))return tentAdmin(req,env,ctx,path,{json,fail,body,headers,csvCell});
+  if(path==='/api/admin/tents'||path.startsWith('/api/admin/tents/'))return tentAdmin(req,env,ctx,path,{json,fail,body,headers,csvCell,owner});
   if(path==='/api/admin/overview'&&req.method==='GET'){
     const notify=organizerEmailConfigured(env);
     const alerts=notify?', n.status AS organizer_email_status, n.error AS organizer_email_error':'';
@@ -280,7 +280,7 @@ export async function handleAPI(req,env,ctx){
       if(match[2]&&row.status!=='confirmed')return fail('Ticket has been cancelled.',410);
       if(match[2]==='qr.svg')return new Response(qrSvg(row.token),{headers:{...headers,'Content-Type':'image/svg+xml; charset=utf-8'}});
       if(match[2]==='pass.pdf')return new Response(await ticketPDF(row),{headers:{...headers,'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="'+row.reference+'.pdf"'}});
-      return json(publicTicket(row));
+      return json({...publicTicket(row),tentBookings:await ticketTentBookings(env.DB,row.reference)});
     }
     return fail('Not found.',404);
   }catch(err){if(err.status)return fail(err.message,err.status);console.error('ECSTASY API error:',err?.name||'Error');return fail('Something went wrong. Please try again.',500);}

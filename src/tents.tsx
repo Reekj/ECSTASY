@@ -1,10 +1,13 @@
 import React,{useEffect,useState} from 'react';
 import {api,downloadAdminCsv,errorText,post} from './api';
 
-type Offer = {open:false}|{open:true,name:string,amount:number,instructions:string,whatsapp:boolean};
+type Offer = {open:false}|{open:true,name:string,amount:number,instructions:string,whatsapp:boolean,method:'paystack'|'whatsapp_transfer',maxQuantity:number};
 type Booking = {
   status:'initializing'|'pending'|'paid'|'checkout_failed'|'review';
-  tentId:string|null;
+  tentIds:string[];
+  quantity:number;
+  reference:string;
+  whatsappUrl:string|null;
   name:string;
   amount:number;
   instructions:string|null;
@@ -59,6 +62,7 @@ export function TentCheckout() {
   const [offer,setOffer]=useState<Offer|null>(null);
   const [resume,setResume]=useState('');
   const [passToken,setPassToken]=useState('');
+  const [quantity,setQuantity]=useState('1');
 
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -84,16 +88,21 @@ export function TentCheckout() {
     const ticketLink=String(form.get('ticketLink')||'').trim();
     const ticketToken=passToken||ticketLink.match(/^https?:\/\/[^/]+\/ticket\/([a-f0-9]{64})\/?(?:[?#].*)?$/i)?.[1].toLowerCase();
     if(!ticketToken){setError('Paste the private ticket link from your ECSTASY confirmation email.');return;}
+    const count=Number(quantity);
+    if(!Number.isInteger(count)||count<1||count>offer.maxQuantity){
+      setError('Choose a number of tents between 1 and '+offer.maxQuantity+'.');
+      return;
+    }
     setBusy(true);
     const token=privateToken();
     rememberCheckout(token);
     try {
       const result=await post<Booking>('/api/tents/checkout',{
-        token,ticketToken,
-        amount:offer.amount,privacy:form.has('privacy'),whatsapp:form.has('whatsapp'),website:form.get('website'),
+        token,ticketToken,quantity:count,
+        amount:offer.amount*count,privacy:form.has('privacy'),whatsapp:form.has('whatsapp'),website:form.get('website'),
       });
       if(result.checkoutUrl)location.assign(result.checkoutUrl);
-      else location.assign('/tent/'+token);
+      else location.assign('/tent/'+token+(result.whatsappUrl?'#whatsapp':''));
     } catch(e) {
       // Recover the saved checkout if the network dropped after it was created.
       const existing=await api<Booking>('/api/tents/'+token).catch(()=>null);
@@ -107,7 +116,7 @@ export function TentCheckout() {
     {error&&<p className="reg-error" role="alert">{error}</p>}
     {resume&&<a className="outline" href={'/tent/'+resume}>VIEW YOUR LAST BOOKING</a>}
     {!offer ? !error&&<p role="status">Checking tent availability…</p> : !offer.open ? <p>Tent bookings are closed.</p> : <>
-      <div className="tent-offer"><h2>{offer.name}</h2><strong>{money(offer.amount)}</strong></div>
+      <div className="tent-offer"><h2>{offer.name}</h2><strong>{money(offer.amount)} per tent</strong></div>
       <p className="tent-instructions">{offer.instructions}</p>
       <form className="tent-form" onSubmit={checkout}>
         {passToken ? <div className="tent-actions">
@@ -117,10 +126,17 @@ export function TentCheckout() {
           <label>Private ECSTASY ticket link<input name="ticketLink" type="url" autoComplete="off"
             placeholder="Paste the link from your ticket email" required /></label>
         </div>}
+        {offer.method==='whatsapp_transfer'&&<div className="tent-fields">
+          <label>Number of tents<input name="quantity" type="number" min={1} max={offer.maxQuantity} step={1}
+            inputMode="numeric" value={quantity} onChange={event=>setQuantity(event.target.value)} required /></label>
+          <strong>Total {money(offer.amount*(Number(quantity)||0))}</strong>
+        </div>}
         <input name="website" tabIndex={-1} autoComplete="off" hidden aria-hidden />
         <label className="tent-check"><input name="privacy" type="checkbox" required />Use the contact details on my ticket to process this booking and email my tent confirmation.</label>
         {offer.whatsapp&&<label className="tent-check"><input name="whatsapp" type="checkbox" />Also send my confirmation to the WhatsApp number on my ticket.</label>}
-        <button className="solid" type="submit" disabled={busy}>{busy?'OPENING PAYSTACK…':'PAY '+money(offer.amount)}</button>
+        <button className="solid" type="submit" disabled={busy}>{offer.method==='whatsapp_transfer'
+          ? busy?'SAVING BOOKING…':'CONTINUE TO WHATSAPP'
+          : busy?'OPENING PAYSTACK…':'PAY '+money(offer.amount)}</button>
       </form>
     </>}
   </article></TentShell>;
@@ -137,14 +153,19 @@ export function TentConfirmation() {
     let current=true;
     rememberCheckout(token);
     const returning=new URLSearchParams(location.search).has('reference')||new URLSearchParams(location.search).has('trxref');
-    if(returning)history.replaceState(null,'',location.pathname);
+    const openingWhatsApp=location.hash==='#whatsapp';
+    if(returning||openingWhatsApp)history.replaceState(null,'',location.pathname);
     const load=returning?post<Booking>(path+'/verify',{}):api<Booking>(path);
     void load.catch(async e=>{
       if(!returning)throw e;
       const result=await api<Booking>(path);
       if(current)setError(errorText(e));
       return result;
-    }).then(result=>{if(current)setBooking(result)}).catch(e=>{if(current)setError(errorText(e))});
+    }).then(result=>{
+      if(!current)return;
+      setBooking(result);
+      if(openingWhatsApp&&result.whatsappUrl)location.assign(result.whatsappUrl);
+    }).catch(e=>{if(current)setError(errorText(e))});
     return ()=>{current=false};
   },[path,token]);
   useEffect(()=>{
@@ -169,10 +190,18 @@ export function TentConfirmation() {
     {!booking ? !error&&<p role="status">Loading your booking…</p> : <>
       <div className="tent-offer"><h2>{booking.name}</h2><strong>{booking.status==='paid'?'Paid ':''}{money(booking.amount)}</strong></div>
       {booking.status==='paid' ? <>
-        <div className="tent-id"><span>TENT ID</span><strong>{booking.tentId}</strong></div>
+        <div className="tent-id"><span>{booking.quantity===1?'TENT ID':'TENT IDS'}</span>
+          <ul className="tent-id-list">{booking.tentIds.map(id=><li key={id}>{id}</li>)}</ul>
+        </div>
         <p className="tent-instructions">{booking.instructions}</p>
         <button className="outline" onClick={()=>void copyLink()}>{copied?'LINK COPIED':'COPY PRIVATE BOOKING LINK'}</button>
-        <p className="preview-note">Save this private link and show your tent ID at collection.</p>
+        <p className="preview-note">Save this private link and show your tent IDs at collection.</p>
+      </> : booking.whatsappUrl ? <>
+        <p><strong>{booking.quantity} {booking.quantity===1?'tent':'tents'}</strong> · Booking {booking.reference}</p>
+        <p>Send the prefilled WhatsApp message to get the organizer’s bank details. Your booking stays pending until the organizer confirms payment.</p>
+        <a className="solid" href={booking.whatsappUrl}>OPEN WHATSAPP</a>
+        <button className="outline" onClick={()=>void copyLink()}>{copied?'LINK COPIED':'COPY PRIVATE BOOKING LINK'}</button>
+        <p className="preview-note">Save this link to see your tent IDs once payment is approved.</p>
       </> : booking.status==='pending' ? <>
         <p>Payment is awaiting confirmation. If you already paid, check your payment before trying again.</p>
         <div className="tent-actions">
@@ -187,9 +216,10 @@ export function TentConfirmation() {
 }
 
 type TentRow={
-  id:string; tent_id:string|null; ticket_reference:string; name:string; email:string; phone:string; offer_name:string;
+  id:string; ticket_reference:string; name:string; email:string; phone:string;
   amount_kobo:number; status:Booking['status']; payment_reference:string; paid_at:string|null;
   email_status:string; whatsapp_status:string;
+  method:'paystack'|'whatsapp_transfer'; quantity:number; tent_ids:string[]; verified_reference:string|null;
 };
 type TentRecords={bookings:TentRow[],email:boolean,whatsapp:boolean};
 
@@ -202,15 +232,17 @@ export function AdminTents() {
   const refresh=async()=>{try{setData(await api<TentRecords>('/api/admin/tents'))}catch(e){setError(errorText(e))}};
   useEffect(()=>{void refresh();const timer=setInterval(refresh,15000);return()=>clearInterval(timer)},[]);
   const rows=data?.bookings.filter(row=>
-    [row.tent_id,row.ticket_reference,row.name,row.email,row.phone,row.payment_reference].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())),
+    [...row.tent_ids,row.ticket_reference,row.name,row.email,row.phone,row.payment_reference,row.verified_reference]
+      .some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())),
   )||[];
-  async function action(id:string,channel:string) {
+  async function action(id:string,channel:string,payload:unknown={}) {
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const result=await post<{status:string}>('/api/admin/tents/'+id+'/'+channel,{});
-      setNotice((channel==='verify'?'Payment':channel==='email'?'Email':'WhatsApp')+' status · '+result.status.replaceAll('_',' '));
+      const result=await post<{status:string,tentIds?:string[]}>('/api/admin/tents/'+id+'/'+channel,payload);
+      setNotice(channel==='approve-transfer' ? 'Payment approved. Tent IDs '+result.tentIds?.join(', ')+' assigned.'
+        : (channel==='verify'?'Payment':channel==='email'?'Email':'WhatsApp')+' status · '+result.status.replaceAll('_',' '));
       await refresh();
     } catch(e) { setError(errorText(e)); }
     finally { setBusy(false); }
@@ -224,15 +256,33 @@ export function AdminTents() {
     {notice&&<p className="admin-notice" role="status">{notice}</p>}
     <div className="admin-filters"><input aria-label="Search tent bookings" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search tent ID, ticket, contact or payment reference…"/></div>
     <div className="admin-table-wrap"><table className="admin-table">
-      <thead><tr><th>Tent ID</th><th>Buyer</th><th>Payment</th><th>Email</th><th>WhatsApp</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Tent IDs</th><th>Buyer</th><th>Payment</th><th>Email</th><th>WhatsApp</th><th>Actions</th></tr></thead>
       <tbody>{rows.map(row=><tr key={row.id}>
-        <td><b>{row.tent_id||'—'}</b><small>{row.offer_name}<br/>{row.ticket_reference}</small></td>
+        <td><b>{row.tent_ids.join(', ')||'—'}</b>
+          <small>{row.quantity} {row.quantity===1?'tent':'tents'}<br/>{row.ticket_reference}</small></td>
         <td><b>{row.name}</b><small>{row.email}<br/>{row.phone}</small></td>
-        <td>{money(row.amount_kobo)} · {row.status.replaceAll('_',' ')}<small>{row.payment_reference}</small></td>
+        <td>{money(row.amount_kobo)} · {row.status.replaceAll('_',' ')}
+          <small>{row.method==='whatsapp_transfer'?'WhatsApp transfer':'Paystack'} · {row.payment_reference}</small>
+          {row.verified_reference&&<small>Verified credit {row.verified_reference}</small>}
+        </td>
         <td>{row.email_status.replaceAll('_',' ')}</td>
         <td>{row.whatsapp_status.replaceAll('_',' ')}</td>
         <td><div className="table-actions">
-          {['pending','review'].includes(row.status)&&<button disabled={busy} onClick={()=>void action(row.id,'verify')}>Check payment</button>}
+          {row.method==='paystack'&&['pending','review'].includes(row.status)&&<button disabled={busy} onClick={()=>void action(row.id,'verify')}>Check payment</button>}
+          {row.method==='whatsapp_transfer'&&row.status==='pending'&&<details className="tent-approval">
+            <summary>Review transfer</summary>
+            <form className="tent-form" onSubmit={event=>{
+              event.preventDefault();
+              const form=new FormData(event.currentTarget);
+              void action(row.id,'approve-transfer',{bankReference:form.get('bankReference'),creditConfirmed:form.has('creditConfirmed')});
+            }}>
+              <label>Credit reference from your bank<input name="bankReference" autoComplete="off" maxLength={120} required /></label>
+              <label className="tent-check"><input name="creditConfirmed" type="checkbox" required />
+                I matched the {money(row.amount_kobo)} credit in my bank history to booking {row.payment_reference}.
+              </label>
+              <button type="submit" disabled={busy}>Approve and assign tent IDs</button>
+            </form>
+          </details>}
           {row.status==='paid'&&data?.email&&['pending','sending','failed','not_configured'].includes(row.email_status)&&<button disabled={busy} onClick={()=>void action(row.id,'email')}>Retry email</button>}
           {row.status==='paid'&&data?.whatsapp&&['pending','sending','failed','not_configured'].includes(row.whatsapp_status)&&<button disabled={busy} onClick={()=>void action(row.id,'whatsapp')}>Retry WhatsApp</button>}
         </div></td>

@@ -120,9 +120,31 @@
 .tent-check { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; }
 .tent-check input { margin-top: 4px; accent-color: var(--ink); }
 .tent-id { display: grid; gap: 6px; background: var(--orange); padding: 18px; }
-.tent-id strong { font-size: clamp(52px, 13vw, 90px); line-height: 1; font-variant-numeric: tabular-nums; }
 .tent-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 #tent-records { scroll-margin: 20px; }
 @media (max-width: 650px) {
   .tent-section { grid-template-columns: 1fr; }
 }
+
+.tent-id-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  font-size: clamp(28px, 7vw, 62px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pass-tent-bookings ul {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+.pass-tent-bookings a { text-decoration: underline; }
+.tent-approval { min-width: 220px; }
+.tent-approval summary { cursor: pointer; font-weight: 700; }
+.tent-approval .tent-form { margin-top: 8px; }
+.tent-approval input:not([type="checkbox"]) { display: block; width: 100%; padding: 8px; font: inherit; }
