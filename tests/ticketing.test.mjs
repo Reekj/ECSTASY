@@ -25,16 +25,17 @@ test('private admin, closed registration, validation and duplicate safeguards',a
  const t=(await r.json()).ticket;assert.equal(t.token.length,64);assert.equal(t.emailStatus,'not_configured');
  assert.equal((await call(env,'/api/register','POST',{...reg(2),email:'TEST1@EXAMPLE.COM'})).status,409);
  assert.equal((await call(env,'/api/register','POST',{...reg(3),phone:'08050000001'})).status,409);
- const state=await(await call(env,'/api/status')).json();assert.equal(state.remaining,84);
+ const state=await(await call(env,'/api/status')).json();assert.equal(state.remaining,state.capacity-1);
  env.DB.close();
 });
-test('concurrent registrations do not exceed 85 seats',async()=>{
+test('concurrent registrations do not exceed 190 seats',async()=>{
  const env=envFor();await open(env);
- const responses=await Promise.all(Array.from({length:100},(_,i)=>book(env,i+1)));
- assert.equal(responses.filter(r=>r.status===201).length,85);
+ const responses=await Promise.all(Array.from({length:205},(_,i)=>book(env,i+1)));
+ assert.equal(responses.filter(r=>r.status===201).length,190);
  assert.equal(responses.filter(r=>r.status===409).length,15);
+ assert.equal((await responses.find(r=>r.status===409).json()).error,'All 190 passes have been reserved.');
  const {stats,attendees}=await(await call(env,'/api/admin/overview','GET',undefined,true)).json();
- assert.equal(stats.registered,85);assert.equal(stats.remaining,0);assert.equal(attendees.length,85);
+ assert.equal(stats.registered,190);assert.equal(stats.remaining,0);assert.equal(attendees.length,190);
  env.DB.close();
 });
 test('QR decodes correctly, PDF downloads, and concurrent check-in is single use',async()=>{
@@ -68,6 +69,58 @@ test('cancellation, CSV export and email sending payload (mock provider)',async(
  assert.equal((await call(env,'/api/admin/reservations/'+row.id+'/cancel','POST',{},true)).status,200);
  assert.equal((await (await call(env,'/api/admin/scan','POST',{code:t.reference},true)).json()).result,'cancelled');
  assert.equal((await call(env,'/api/ticket/'+t.token+'/pass.pdf')).status,410);
- assert.equal((await (await call(env,'/api/status')).json()).remaining,85);
+ const status=await (await call(env,'/api/status')).json();
+ assert.equal(status.remaining,status.capacity);
  env.DB.close()
+});
+
+test('Brevo sends the pass and the organizer alert to multiple inboxes with independent retries',async t=>{
+ const organizer='organizer@example.com';
+ const coOrganizer='co-organizer@example.com';
+ const env={...envFor(),BREVO_API_KEY:'test',BREVO_SENDER_EMAIL:'rave@example.com',TICKET_NOTIFY_EMAIL:`${organizer}, ${coOrganizer}, ORGANIZER@EXAMPLE.COM`};
+ t.after(()=>env.DB.close());
+ const requests=[];
+ let failAlert=true;
+ const mock=t.mock.method(globalThis,'fetch',async(url,options)=>{
+  assert.equal(url,'https://api.brevo.com/v3/smtp/email');
+  assert.equal(options.headers['api-key'],'test');
+  const mail=JSON.parse(options.body);
+  assert.equal(mail.sender.email,env.BREVO_SENDER_EMAIL);
+  assert.match(mail.headers.idempotencyKey,/^[a-f0-9]{32}$/);
+  requests.push(mail);
+  if(mail.to[0].email===organizer&&failAlert)return new Response('{}',{status:503});
+  return Response.json({messageId:'test-mail-id'},{status:201});
+ });
+
+ await open(env);
+ const booking=await book(env);
+ assert.equal(booking.status,201);
+ const {ticket}=await booking.json();
+ const attendee=requests.find(mail=>mail.to[0].email===reg().email);
+ const alert=requests.find(mail=>mail.to[0].email===organizer);
+ assert.deepEqual(alert.to,[{email:organizer}]);
+ assert.deepEqual(alert.bcc,[{email:coOrganizer}]);
+ assert.equal(attendee.bcc,undefined);
+ assert.ok(attendee.htmlContent.includes('/ticket/'+ticket.token));
+ assert.equal(attendee.attachment[0].name,ticket.reference+'.pdf');
+ assert.ok(attendee.attachment[0].content.startsWith('JVBER'));
+ assert.ok(alert.htmlContent.includes(reg().name));
+ assert.ok(alert.htmlContent.includes(ticket.reference));
+ assert.ok(!alert.htmlContent.includes(ticket.token));
+ assert.equal(alert.attachment,undefined);
+ assert.notEqual(alert.headers.idempotencyKey,attendee.headers.idempotencyKey);
+
+ const overview=async()=> (await call(env,'/api/admin/overview','GET',undefined,true)).json();
+ const {attendees:[row]}=await overview();
+ assert.equal(row.email_status,'sent');
+ assert.equal(row.organizer_email_status,'failed');
+ assert.equal((await book(env)).status,409);
+ const retry='/api/admin/reservations/'+row.id+'/retry-organizer-email';
+ assert.equal((await call(env,retry,'POST',{})).status,401);
+ assert.equal(mock.mock.callCount(),2);
+ failAlert=false;
+ await Promise.all([call(env,retry,'POST',{},true),call(env,retry,'POST',{},true)]);
+ assert.equal(mock.mock.callCount(),3);
+ assert.equal(requests[2].headers.idempotencyKey,alert.headers.idempotencyKey);
+ assert.equal((await overview()).attendees[0].organizer_email_status,'sent');
 });

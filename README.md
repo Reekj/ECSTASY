@@ -2,7 +2,7 @@
 
 > **Deploying on Vercel?** See [DEPLOY-VERCEL.md](DEPLOY-VERCEL.md).
 
-Event: Wednesday, 23 December 2026 • Lighthouse Beach, Tarkwa Bay, Lagos • NIWA Jetty **before 5 PM WAT** for the boat transfer • Rave starts 9 PM WAT. 85 complimentary passes, one per attendee. No payment details or gateway are needed for this ₦0 checkout.
+Event: Wednesday, 23 December 2026 • Lighthouse Beach, Tarkwa Bay, Lagos • NIWA Jetty **before 5 PM WAT** for the boat transfer • Rave starts 9 PM WAT. 190 complimentary passes, one per attendee. No payment details or gateway are needed for this ₦0 checkout.
 
 ## Run locally (macOS / Windows / Linux)
 Install Node.js **22.13 or later** (Node 22 LTS recommended), then open your terminal in this folder:
@@ -25,12 +25,15 @@ This local-development ZIP deliberately excludes generated `dist/` files, instal
 
 ## Organizer workflow
 1. Open `/admin`. Hosted access is restricted by the platform's verified user identity and the server-side `ADMIN_EMAILS` allowlist; local access uses your token.
-2. Check capacity and email configuration. Select **Open registration** when ready to issue passes. The server atomically prevents more than 85 active reservations and rejects duplicate normalized emails or phone numbers.
+2. Check capacity and email configuration. Select **Open registration** when ready to issue passes. The server atomically prevents more than 190 active reservations and rejects duplicate normalized emails or phone numbers.
 3. Attendees register and review their details; checkout is free. The backend issues a unique, private pass URL, QR and printable PDF. If email is configured, it automatically sends the pass and PDF attachment in the background. If not configured, guests must download the pass immediately.
 4. Use the dashboard to search names/contact details, refresh counts, export CSV, copy a private pass link, retry an unsent email or cancel an unused ticket. Keep contact data and CSV exports private. A cancelled ticket frees a spot; its QR is invalidated. To prevent duplicate bookings, cancelled contact details are not automatically re-registered.
 5. At NIWA Jetty/entrance, staff use **Start camera** (HTTPS or localhost and camera permission required), or enter the visible EYC reference, then validate. One check-in per ticket, enforced on the server. An already-used code will not admit a second person. For actual event operations have a reliable internet connection and a separate backup attendance export. Do not share organizer credentials with guests.
 
 ## Connect automated ticket emails (Resend)
+
+For Vercel and a sender without a custom domain, follow [the Brevo setup in the Vercel guide](DEPLOY-VERCEL.md#send-tickets-and-organizer-alerts-with-brevo). Set `TICKET_NOTIFY_EMAIL` to receive a separate organizer alert for each confirmed booking with either provider.
+
 1. Create a Resend account at https://resend.com and add a sending domain you control.
 2. Add the DNS records provided in the Resend domain verification screen and wait for verification. Use a sender on the verified domain, e.g. `ECSTASY RAVE <tickets@your-domain.example>` (replace with your real sender).
 3. Create a restricted email-sending API key. Never put this in the frontend or source repository.
@@ -38,11 +41,11 @@ This local-development ZIP deliberately excludes generated `dist/` files, instal
 5. Test using a separate local database and an email address you own before opening live registration. Confirm the inbox actually receives the message and PDF. Provider accepted status is not a guarantee of inbox delivery. Failed/not-configured status is visible in the dashboard; retry after fixing configuration. Do not paste live API keys into public chat or commit them.
 
 ## Music and artwork
-The official soundtrack is **Birthday Groove — Shisa_Sterling, Moh&DaLee** (the supplied, unmodified MP3), stored at `public/assets/birthday-groove.mp3`. It plays during the preloader and loops throughout the single-page experience when browser policy permits. If autoplay is blocked, the first pointer or keyboard interaction starts sound; a persistent sound control allows muting/unmuting. The current loader uses layered motion rather than real 4K volumetric face animation. Artwork is derived from the approved original ECSTASY concept assets; illustrative DJ concept images are labeled pending official artist portraits and names. PDF names use a simplified Latin font, while attendee records and digital tickets retain the original text.
+The official soundtrack is **Birthday Groove — Shisa_Sterling, Moh&DaLee** (the supplied, unmodified MP3), stored at `public/assets/birthday-groove.mp3`. It plays during the preloader and loops throughout the single-page experience when browser policy permits. If autoplay is blocked, the first pointer or keyboard interaction starts sound; a persistent sound control allows muting/unmuting. The current loader uses layered motion rather than real 4K volumetric face animation. Artwork is derived from the approved original ECSTASY concept assets; the lineup features typographic artwork for DR TONELL and DJ SPLAX. PDF names use a simplified Latin font, while attendee records and digital tickets retain the original text.
 
 ## Visual signal glitch
 
-The public landing experience now has a randomized, 760 ms analog signal break approximately every 9–14 seconds after its initial pulse. It uses chromatic edge separation and lightly tinted horizontal scan bands without strobe flashes. It pauses while the loader, checkout, menu or artwork modal is open, when the tab is hidden, and for reduced-motion preferences. Update the treatment in `src/glitch.tsx` and the signal CSS at the end of `src/style.css`. Ticket and organizer routes are unaffected.
+The public landing experience now has a randomized, 760 ms analog signal break approximately every 5–8 seconds after its initial pulse. It uses chromatic edge separation and lightly tinted horizontal scan bands without strobe flashes. It pauses while the loader, checkout or menu is open, when the tab is hidden, and for reduced-motion preferences. Update the treatment in `src/glitch.tsx` and the signal CSS at the end of `src/style.css`. Ticket and organizer routes are unaffected.
 
 ## Architecture
 - `src/` — React 19, TypeScript, Tailwind, GSAP, registration, digital ticket, organizer dashboard and audio

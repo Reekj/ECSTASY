@@ -2,6 +2,7 @@ import QRCode from 'qrcode';
 import {PDFDocument,StandardFonts,rgb} from 'pdf-lib';
 import {EVENT} from './event.js';
 import {LOGO_PNG_BASE64} from './logo.js';
+import {emailConfigured,sendEmail} from './email.js';
 const headers = {'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow'};
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{...headers,'Content-Type':'application/json; charset=utf-8'}});
 const fail=(message,status=400)=>json({error:message},status);
@@ -48,7 +49,8 @@ function normalized(p){
   if(p.website)return {error:'Unable to complete registration.'};
   return {name,email,phone};
 }
-const emailConfigured=env=>Boolean(env.RESEND_API_KEY&&env.TICKET_FROM_EMAIL);
+const organizerEmails=env=>[...new Set((env.TICKET_NOTIFY_EMAIL||'').split(',').map(email=>email.trim().toLowerCase()).filter(Boolean))];
+const organizerEmailConfigured=env=>emailConfigured(env)&&organizerEmails(env).length>0;
 async function getStats(db){
   const row=await db.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN checked_in_at IS NOT NULL THEN 1 ELSE 0 END),0) AS checked_in FROM reservations WHERE status='confirmed'").first();
   const settings=await db.prepare('SELECT registration_open FROM event_settings WHERE id=1').first();
@@ -91,12 +93,36 @@ async function delivery(env,row,origin,fetcher=fetch){
   try{
     const pdf=await ticketPDF(row);const url=origin+'/ticket/'+row.token;
     const html='<div style="font-family:Arial,sans-serif;background:#dcecdf;padding:24px;color:#080808"><div style="background:#ff4b00;padding:24px"><h1 style="margin:0;font-size:38px">ECSTASY</h1><h2 style="margin:8px 0">YOU\'RE IN.</h2></div><p>Welcome, '+esc(row.name)+'. Your complimentary access pass is confirmed.</p><p><strong>Wednesday, 23 December 2026</strong><br>Lighthouse Beach, Tarkwa Bay, Lagos</p><p><strong>ARRIVE AT NIWA JETTY BEFORE 5 PM WAT.</strong><br>Join the boat transfer to Tarkwa Bay. Rave starts at 9 PM WAT. Late arrivals may miss transfer.</p><p>Ticket reference: '+esc(row.reference)+'</p><p><a style="display:inline-block;background:#080808;color:white;padding:14px 20px;text-decoration:none" href="'+esc(url)+'">VIEW YOUR TICKET</a></p><p>Your printable QR pass is attached. Keep it private and present it at entry.</p><p>ECSTASY RAVE · MUSIC. ART. PEOPLE. EXPERIENCE.</p></div>';
-    const payload={from:env.TICKET_FROM_EMAIL,to:[row.email],subject:"You're in — ECSTASY RAVE access pass",html,attachments:[{filename:row.reference+'.pdf',content:toB64(pdf)}]};
-    const result=await fetcher('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'ecstasy-'+row.id},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
-    const resultJson=await result.json().catch(()=>({}));
-    if(!result.ok)throw new Error('Email provider returned HTTP '+result.status);
-    await env.DB.prepare("UPDATE reservations SET email_status='sent',email_updated_at=?,email_provider_id=?,email_error=NULL WHERE id=?").bind(time(),String(resultJson.id||''),row.id).run();
+    const messageId=await sendEmail(env,{
+      to:row.email,subject:"You're in — ECSTASY RAVE access pass",html,
+      attachment:{filename:row.reference+'.pdf',content:toB64(pdf)},key:'ecstasy-'+row.id,
+    },fetcher);
+    await env.DB.prepare("UPDATE reservations SET email_status='sent',email_updated_at=?,email_provider_id=?,email_error=NULL WHERE id=?").bind(time(),messageId,row.id).run();
   }catch(err){await env.DB.prepare("UPDATE reservations SET email_status='failed',email_updated_at=?,email_error=? WHERE id=?").bind(time(),String(err?.message||'Delivery failed').slice(0,160),row.id).run();}
+}
+async function notifyOrganizer(env,row,origin,fetcher=fetch){
+  const [to,...bcc]=organizerEmails(env);
+  const started=time();
+  const claimed=await env.DB.prepare(`
+    INSERT INTO organizer_notifications (reservation_id,status,updated_at)
+    SELECT id,'sending',? FROM reservations WHERE id=? AND status='confirmed'
+    ON CONFLICT(reservation_id) DO UPDATE SET status='sending',updated_at=excluded.updated_at,error=NULL
+    WHERE organizer_notifications.status='failed'
+       OR (organizer_notifications.status='sending' AND organizer_notifications.updated_at<?)
+  `).bind(started,row.id,new Date(Date.now()-180000).toISOString()).run();
+  if(!claimed.meta?.changes)return;
+  let error=null;
+  try{
+    await sendEmail(env,{
+      to,bcc,
+      subject:'ECSTASY RAVE booking '+row.reference,
+      html:'<h1>New confirmed reservation</h1><p>'+esc(row.name)+' claimed one complimentary pass.</p>'+
+        '<p>Ticket reference: '+esc(row.reference)+'</p><p><a href="'+esc(origin+'/admin')+'">Open organizer dashboard</a></p>',
+      key:'ecstasy-organizer-'+row.id,
+    },fetcher);
+  }catch(err){error=String(err?.message||'Delivery failed').slice(0,160);}
+  await env.DB.prepare('UPDATE organizer_notifications SET status=?,updated_at=?,error=? WHERE reservation_id=? AND updated_at=?')
+    .bind(error?'failed':'sent',time(),error,row.id,started).run();
 }
 async function rateLimit(req,env){
   // Hash the IP for a short-lived rate bucket; no raw IP is stored.
@@ -121,9 +147,17 @@ async function register(req,env,ctx){
     if(/constraint|unique/i.test(String(err)))return fail('A reservation already exists for these contact details. Contact the organizer for help.',409);
     throw err;
   }
-  if(!result.meta?.changes){const state=await getStats(env.DB);return fail(state.remaining===0?'All 85 passes have been reserved.':'Registration is currently closed.',409);}
+  if(!result.meta?.changes){const state=await getStats(env.DB);return fail(state.remaining===0?`All ${EVENT.capacity} passes have been reserved.`:'Registration is currently closed.',409);}
   const row=await dbTicket(env.DB,token);
-  if(emailConfigured(env)){const promise=delivery(env,row,new URL(req.url).origin);if(ctx?.waitUntil)ctx.waitUntil(promise);else await promise;}
+  if(emailConfigured(env)){
+    const origin=new URL(req.url).origin;
+    const jobs=[delivery(env,row,origin)];
+    if(organizerEmailConfigured(env))jobs.push(notifyOrganizer(env,row,origin));
+    const background=Promise.allSettled(jobs).then(results=>{
+      for(const result of results)if(result.status==='rejected')console.error('ECSTASY email status could not be recorded.');
+    });
+    if(ctx?.waitUntil)ctx.waitUntil(background);else await background;
+  }
   return json({ticket:publicTicket(row),emailConfigured:emailConfigured(env)},201);
 }
 const adminFields='id,reference,name,email,phone,created_at,status,checked_in_at,checked_in_by,email_status,email_attempts,email_error';
@@ -138,8 +172,12 @@ async function admin(req,env,ctx,path){
   if(path==='/api/admin/session'&&req.method==='GET')return json({authorized:Boolean(owner),signedIn:Boolean(req.headers.get('oai-authenticated-user-id')),local:Boolean(adminToken(env))});
   if(!owner)return fail('Organizer access required.',401);
   if(path==='/api/admin/overview'&&req.method==='GET'){
-    const rows=await env.DB.prepare('SELECT '+adminFields+' FROM reservations ORDER BY created_at DESC').all();
-    return json({stats:await getStats(env.DB),emailConfigured:emailConfigured(env),attendees:rows.results||[]});
+    const notify=organizerEmailConfigured(env);
+    const alerts=notify?', n.status AS organizer_email_status, n.error AS organizer_email_error':'';
+    const join=notify?' LEFT JOIN organizer_notifications n ON n.reservation_id=reservations.id':'';
+    const fields=adminFields.split(',').map(field=>'reservations.'+field).join(',');
+    const rows=await env.DB.prepare('SELECT '+fields+alerts+' FROM reservations'+join+' ORDER BY reservations.created_at DESC').all();
+    return json({stats:await getStats(env.DB),emailConfigured:emailConfigured(env),organizerEmailConfigured:notify,attendees:rows.results||[]});
   }
   if(path==='/api/admin/export'&&req.method==='GET'){
     const rows=await env.DB.prepare('SELECT '+adminFields+' FROM reservations ORDER BY created_at').all();
@@ -164,7 +202,7 @@ async function admin(req,env,ctx,path){
     if(!updated.meta?.changes)return json({result:'already',message:'Ticket already used or no longer valid.',name:row.name,reference:row.reference});
     return json({result:'valid',message:'Access granted.',name:row.name,reference:row.reference});
   }
-  const match=path.match(/^\/api\/admin\/reservations\/([a-f0-9]{32})\/(cancel|retry-email|ticket)$/);
+  const match=path.match(/^\/api\/admin\/reservations\/([a-f0-9]{32})\/(cancel|retry-email|retry-organizer-email|ticket)$/);
   if(match){
     const [,id,action]=match;
     const row=await env.DB.prepare('SELECT * FROM reservations WHERE id=?').bind(id).first();if(!row)return fail('Attendee not found.',404);
@@ -181,6 +219,13 @@ async function admin(req,env,ctx,path){
       if(row.status!=='confirmed')return fail('Ticket is not active.',409);
       if(row.email_status==='sent')return fail('Email already sent. Copy the ticket link if needed.',409);
       await delivery(env,row,new URL(req.url).origin);const updated=await env.DB.prepare('SELECT email_status FROM reservations WHERE id=?').bind(id).first();return json({emailStatus:updated.email_status});
+    }
+    if(action==='retry-organizer-email'){
+      if(!organizerEmailConfigured(env))return fail('Organizer notifications are not configured.',503);
+      if(row.status!=='confirmed')return fail('Ticket is not active.',409);
+      await notifyOrganizer(env,row,new URL(req.url).origin);
+      const updated=await env.DB.prepare('SELECT status FROM organizer_notifications WHERE reservation_id=?').bind(id).first();
+      return json({emailStatus:updated?.status||'not_attempted'});
     }
   }
   return fail('Not found.',404);

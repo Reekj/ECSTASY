@@ -33,13 +33,13 @@ export function SignalGlitch({enabled}:{enabled:boolean}) {
       shell!.dataset.signalGlitch='active';
       end=window.setTimeout(()=>{
         delete shell!.dataset.signalGlitch;
-        schedule(between(8500,13500));
+        schedule(between(4240,7240));
       },PULSE_MS);
     }
-    const reset=()=>{clear();schedule(between(5000,7500))};
+    const reset=()=>{clear();schedule(between(2400,4400))};
     reduced.addEventListener('change',reset);
     document.addEventListener('visibilitychange',reset);
-    schedule(between(4400,6400));
+    schedule(between(2400,4400));
     return ()=>{
       clear();
       reduced.removeEventListener('change',reset);
