@@ -1,4 +1,5 @@
 import {emailConfigured, sendEmail} from './email.js';
+import {hasReplyWindow,metaWhatsApp,sendWhatsApp,whatsappWebhook} from './whatsapp.js';
 
 const tokenPattern = /^[a-f0-9]{64}$/;
 const referencePattern = /^tent-[a-f0-9]{32}$/;
@@ -27,7 +28,10 @@ function settings(env) {
   return {...TENT, origin, method:env.TENT_PAYMENT_METHOD || 'whatsapp_transfer'};
 }
 
-const whatsappEnabled = env => Boolean(env.BREVO_API_KEY && env.TENT_BREVO_WHATSAPP === '1');
+const wantsMeta = env => env.TENT_WHATSAPP_PROVIDER === 'meta';
+const whatsappEnabled = env => wantsMeta(env)
+  ? Boolean(metaWhatsApp(env))
+  : Boolean(env.BREVO_API_KEY && env.TENT_BREVO_WHATSAPP === '1');
 
 function deliveryEnvironment(env, row) {
   if (env.VERCEL_ENV !== 'preview') return env;
@@ -35,7 +39,8 @@ function deliveryEnvironment(env, row) {
   const phone = env.TENT_TEST_RECIPIENT_PHONE?.trim();
   const allowed = env.TENT_TEST_MODE === '1' && email && /^\+[1-9]\d{7,14}$/.test(phone || '') &&
     (!row || (row.email.toLowerCase() === email && row.phone === phone));
-  return {...env, BREVO_API_KEY:allowed ? env.TENT_TEST_BREVO_KEY : '', RESEND_API_KEY:''};
+  return {...env, BREVO_API_KEY:allowed ? env.TENT_TEST_BREVO_KEY : '', RESEND_API_KEY:'',
+    WHATSAPP_CLOUD_ACCESS_TOKEN:allowed ? env.WHATSAPP_CLOUD_ACCESS_TOKEN : ''};
 }
 
 const originFor = (req, env) => settings(env)?.origin || new URL(req.url).origin;
@@ -53,13 +58,18 @@ export async function ticketTentBookings(db, reference) {
   }));
 }
 
-function publicBooking(row) {
+function publicBooking(row,env) {
   const tentIds = idsFor(row);
   const quantity = quantityOf(row);
   let whatsappUrl = null;
-  if (row.quantity != null && row.status === 'pending') {
-    const message = `Hi, I would like to book ${quantity} ${quantity === 1 ? 'tent' : 'tents'} for Ecstasy.\nBooking reference ${row.payment_reference}.`;
-    whatsappUrl = 'https://wa.me/' + ORGANIZER_WHATSAPP + '?text=' + encodeURIComponent(message);
+  const pending = row.quantity != null && row.status === 'pending';
+  const reconnect = row.quantity != null && row.status === 'paid' && row.whatsapp_status === 'waiting_for_whatsapp';
+  if (pending || reconnect) {
+    const number = (wantsMeta(env) && metaWhatsApp(deliveryEnvironment(env,row))?.number) || ORGANIZER_WHATSAPP;
+    const message = pending
+      ? `Hi, I would like to book ${quantity} ${quantity === 1 ? 'tent' : 'tents'} for Ecstasy.\nBooking reference ${row.payment_reference}.`
+      : `Hi, please send my ECSTASY tent confirmation. Booking reference ${row.payment_reference}.`;
+    whatsappUrl = 'https://wa.me/' + number + '?text=' + encodeURIComponent(message);
   }
   return {
     status:row.status, name:row.offer_name, amount:row.amount_kobo, tentId:tentIds[0] || null, tentIds,
@@ -85,14 +95,20 @@ async function paystack(env, path, data) {
 async function deliver(env, row, origin, channel) {
   if (channel === 'whatsapp' && !row.whatsapp_opt_in) return;
   env = deliveryEnvironment(env, row);
-  const configured = channel === 'email' ? emailConfigured(env) : whatsappEnabled(env);
+  const configured = channel === 'email' ? emailConfigured(env) : whatsappEnabled(env) && (!wantsMeta(env) || row.quantity != null);
   if (!configured) return;
+  const meta = channel === 'whatsapp' && wantsMeta(env) ? metaWhatsApp(env) : null;
+  if (meta && !(await hasReplyWindow(env.DB,row.token,meta.senderId))) {
+    await env.DB.prepare(`UPDATE tent_bookings SET whatsapp_status='waiting_for_whatsapp'
+      WHERE token=? AND status='paid' AND whatsapp_status IN ('pending','not_configured')`).bind(row.token).run();
+    return;
+  }
   // Claim the channel before contacting the provider. A network timeout may mean
   // the provider received it, so expose the error for an explicit organizer retry.
   const started = date();
   const claimed = await env.DB.prepare(`UPDATE tent_bookings
     SET ${channel}_status='sending', ${channel}_updated_at=?
-    WHERE token=? AND status='paid' AND ${channel}_status IN ('pending','not_configured')`)
+    WHERE token=? AND status='paid' AND ${channel}_status IN ('pending','not_configured','waiting_for_whatsapp')`)
     .bind(started, row.token).run();
   if (!claimed.meta.changes) return;
   const ids = idsFor(row).join(', ');
@@ -111,6 +127,12 @@ async function deliver(env, row, origin, channel) {
           <p>Each tent includes a bed, two pillows and a blanket.</p>
           <p><a href="${escape(url)}">View your private tent confirmation</a></p>`,
       }, fetch);
+    } else if (meta) {
+      const test = env.VERCEL_ENV === 'preview' ? 'TEST · ' : '';
+      status = await sendWhatsApp(meta,{
+        to:row.phone,correlation:row.payment_reference+'|'+started,
+        text:`${test}ECSTASY tent booking confirmed\nThank you for booking ${quantity} ${quantity === 1 ? 'tent' : 'tents'}. ${quantity === 1 ? 'Tent ID' : 'Tent IDs'}: ${ids}.\nPaid ${amount}. Each tent includes a bed, two pillows and a blanket.\nBooking reference ${row.payment_reference}.`,
+      });
     } else {
       const response = await fetch('https://api.brevo.com/v3/events', {
         method:'POST', headers:{'api-key':env.BREVO_API_KEY, 'Content-Type':'application/json'},
@@ -132,7 +154,7 @@ async function deliver(env, row, origin, channel) {
   }
   await env.DB.prepare(`UPDATE tent_bookings SET ${channel}_status=?, ${channel}_updated_at=?
     WHERE token=? AND ${channel}_status='sending' AND ${channel}_updated_at=?`)
-    .bind(status, date(), row.token, started).run();
+    .bind(status, meta ? started : date(), row.token, started).run();
 }
 
 async function fulfill(env, row, transaction, origin, ctx) {
@@ -208,6 +230,27 @@ export async function tentAPI(req, env, ctx, path, helpers) {
   const salesOpen = env.TENT_BOOKING_OPEN === '1' && offer &&
     (bankTransfer ? (env.VERCEL_ENV !== 'preview' || env.TENT_TEST_MODE === '1')
       : offer.method === 'paystack' && matchingMode);
+  if (path === '/api/tents/whatsapp-webhook') {
+    const config = wantsMeta(env) && metaWhatsApp(deliveryEnvironment(env));
+    return whatsappWebhook(req,env,config,helpers,async (code,phone,timestamp)=>{
+      const match = await env.DB.prepare(`SELECT b.token FROM tent_bookings b
+        JOIN tent_manual_payments m ON m.booking_token=b.token
+        WHERE b.payment_reference=? AND b.phone=? AND b.whatsapp_opt_in=1`).bind(code,phone).first();
+      if (!match) return;
+      const row = await findBooking(env.DB,match.token);
+      if (!metaWhatsApp(deliveryEnvironment(env,row))) return;
+      await env.DB.prepare(`INSERT INTO tent_whatsapp_sessions(booking_token,sender_id,last_message_at)
+        VALUES (?,?,?) ON CONFLICT(booking_token) DO UPDATE SET sender_id=excluded.sender_id,last_message_at=excluded.last_message_at
+        WHERE sender_id<>excluded.sender_id OR last_message_at<excluded.last_message_at`)
+        .bind(row.token,config.senderId,timestamp).run();
+      const updated = await findBooking(env.DB,row.token);
+      if (updated.status === 'paid') {
+        const work = deliver(env,updated,originFor(req,env),'whatsapp');
+        if (ctx?.waitUntil) ctx.waitUntil(work);
+        else await work;
+      }
+    });
+  }
   if (path === '/api/tents/status' && req.method === 'GET') {
     if (!salesOpen) return json({open:false});
     return json({
@@ -230,7 +273,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
     if (input.amount !== offer.price * quantity) return fail('The tent total changed. Reload before continuing.', 409);
     await expireUnopenedCheckouts(env.DB);
     const existing = await findBooking(env.DB, input.token);
-    if (existing) return json(publicBooking(existing));
+    if (existing) return json(publicBooking(existing,env));
     if (!(await rateLimit(req, env, 'tent', 10))) return fail('Too many checkout attempts. Try again later.', 429);
 
     const reference = bankTransfer ? 'TR' + bytesHex(5).toUpperCase() : 'tent-' + bytesHex(16);
@@ -263,8 +306,8 @@ export async function tentAPI(req, env, ctx, path, helpers) {
       if (!ticket) return fail('This link does not match an active ECSTASY ticket.', 403);
       return fail('No more tent IDs are available. Contact the organizer.', 409);
     }
-    if (row.payment_reference !== reference) return json(publicBooking(row));
-    if (bankTransfer) return json(publicBooking(row), 201);
+    if (row.payment_reference !== reference) return json(publicBooking(row,env));
+    if (bankTransfer) return json(publicBooking(row,env), 201);
     try {
       const transaction = await paystack(env, 'initialize', {
         email:row.email, amount:String(offer.price), currency:'NGN', reference,
@@ -280,7 +323,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
         .bind(input.token).run();
       return fail('Checkout could not start. Please try again.', 502);
     }
-    return json(publicBooking(await findBooking(env.DB, input.token)), 201);
+    return json(publicBooking(await findBooking(env.DB, input.token),env), 201);
   }
   if (path === '/api/tents/webhook' && req.method === 'POST') {
     if (!env.PAYSTACK_SECRET_KEY) return fail('Payments unavailable.', 503);
@@ -306,7 +349,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
         await expireUnopenedCheckouts(env.DB);
         row = await findBooking(env.DB, receipt[1]);
       }
-      return json(publicBooking(row));
+      return json(publicBooking(row,env));
     }
     if (receipt[2] === 'verify' && req.method === 'POST') {
       await body(req);
@@ -315,7 +358,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
         try { row = await verify(env, row, originFor(req, env), ctx); }
         catch { return fail('Payment verification is temporarily unavailable. Check again shortly.', 502); }
       }
-      return json(publicBooking(row));
+      return json(publicBooking(row,env));
     }
   }
   return fail('Not found.', 404);

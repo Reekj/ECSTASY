@@ -62,8 +62,24 @@ receipt show the updated payment status and all assigned IDs.
 
 ### Confirmation delivery
 
+For direct Meta WhatsApp delivery, use `TENT_WHATSAPP_PROVIDER=meta` and set
+`WHATSAPP_CLOUD_ACCESS_TOKEN`, `WHATSAPP_CLOUD_APP_SECRET`,
+`WHATSAPP_CLOUD_VERIFY_TOKEN`, `WHATSAPP_CLOUD_PHONE_ID`, and
+`WHATSAPP_CLOUD_NUMBER` (international digits). Keep the access token, app
+secret and verification token in server-only Secret variables. Point Meta at
+the environment's `/api/tents/whatsapp-webhook` and subscribe the WhatsApp
+account to `messages`. Meta needs HTTPS access to that route. Use the sandbox
+number and a verified test recipient on the isolated preview branch.
+
+The buyer sends the booking reference from the WhatsApp number on their
+ticket. The signed incoming message opens the service window. An approved
+booking triggers a text confirmation containing every tent ID within that
+window. If the window has closed, the confirmation page lets the buyer send
+the reference again. The integration has no paid-template fallback. The
+organizer dashboard records `delivered` when Meta confirms delivery.
+
 Email uses the existing transactional sender. To send WhatsApp confirmations,
-link a WhatsApp Business sender to Brevo and create an approved Utility
+through Brevo, link a WhatsApp Business sender and create an approved Utility
 template. Use an immediate WhatsApp action in the automation triggered by
 `ecstasy_tent_paid`. Allow the contact to enter again for a separate booking.
 Enable `TENT_BREVO_WHATSAPP=1` after testing the sender, the automation, and the

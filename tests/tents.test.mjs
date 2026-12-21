@@ -211,3 +211,67 @@ test('WhatsApp requests update the ticket and manual approvals assign one ID per
   assert.match(csv,/BANKCREDIT00002/);
   assert.match(csv,/0004,0005,0006/);
 });
+
+test('direct WhatsApp confirms every tent only after approval and a matching signed message', async t=>{
+  const DB=makeDB();
+  t.after(()=>DB.close());
+  const env={
+    DB, LOCAL_DEV:'1', LOCAL_ADMIN_TOKEN:'fixture-admin', TENT_BOOKING_OPEN:'1',
+    TENT_PUBLIC_ORIGIN:'https://fixture.example', TENT_WHATSAPP_PROVIDER:'meta',
+    WHATSAPP_CLOUD_APP_SECRET:'synthetic-meta', WHATSAPP_CLOUD_VERIFY_TOKEN:'fixture-verify',
+    WHATSAPP_CLOUD_NUMBER:'15550123456', WHATSAPP_CLOUD_PHONE_ID:'123456789',
+    WHATSAPP_CLOUD_ACCESS_TOKEN:'fixture-cloud-token',
+  };
+  const ticketToken='1'.repeat(64),bookingToken='2'.repeat(64);
+  await DB.prepare('INSERT INTO reservations(id,reference,token,name,email,phone,arrival_ack,privacy_ack,created_at) VALUES (?,?,?,?,?,?,1,1,?)')
+    .bind('fixture-ticket','EYC-F000000001',ticketToken,'Fixture Buyer','fixture@example.com','+2348012345678',new Date().toISOString()).run();
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(url,'https://graph.facebook.com/v27.0/123456789/messages');
+    assert.equal(options.headers.Authorization,'Bearer fixture-cloud-token');
+    sent.push(JSON.parse(options.body));
+    return Response.json({messages:[{id:'wamid.fixture'}]});
+  });
+  const request=(path,data,headers={})=>handleAPI(new Request('https://fixture.example'+path,{
+    method:data?'POST':'GET',body:data&&(typeof data==='string'?data:JSON.stringify(data)),
+    headers:{'Content-Type':'application/json',...headers},
+  }),env);
+  const webhookPath='/api/tents/whatsapp-webhook';
+  const handshake=await request(webhookPath+'?hub.mode=subscribe&hub.verify_token=fixture-verify&hub.challenge=1234');
+  assert.equal(await handshake.text(),'1234');
+  assert.equal((await request(webhookPath+'?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=1234')).status,403);
+  const checkout=await (await request('/api/tents/checkout',{
+    token:bookingToken,ticketToken,quantity:3,amount:4500000,privacy:true,whatsapp:true,
+  })).json();
+  assert.equal(new URL(checkout.whatsappUrl).hostname,'wa.me');
+  assert.equal(new URL(checkout.whatsappUrl).pathname,'/15550123456');
+  const event=async (value,secret=env.WHATSAPP_CLOUD_APP_SECRET)=>{
+    const body=JSON.stringify({object:'whatsapp_business_account',entry:[{changes:[{field:'messages',
+      value:{metadata:{phone_number_id:env.WHATSAPP_CLOUD_PHONE_ID},...value}}]}]});
+    return request(webhookPath,body,{'x-hub-signature-256':'sha256='+createHmac('sha256',secret).update(body).digest('hex')});
+  };
+  const inbound=(from,timestamp=Math.floor(Date.now()/1000))=>({messages:[{
+    type:'text',from,timestamp:String(timestamp),text:{body:'Booking reference '+checkout.reference},
+  }]});
+  const approval=await request('/api/admin/tents/'+bookingToken+'/approve-transfer',
+    {bankReference:'SYNTHETIC-CHANGE-1234',creditConfirmed:true},{'x-ecstasy-local-admin':env.LOCAL_ADMIN_TOKEN});
+  assert.deepEqual((await approval.json()).tentIds,['0001','0002','0003']);
+  const receipt=async()=>(await request('/api/tents/'+bookingToken)).json();
+  assert.equal((await receipt()).whatsappStatus,'waiting_for_whatsapp');
+  assert.equal((await event(inbound('2348012345678'),'wrong')).status,401);
+  await event(inbound('2348012345679'));
+  await event(inbound('2348012345678',Math.floor(Date.now()/1000)-86400));
+  assert.equal(sent.length,0);
+
+  const valid=inbound('2348012345678');
+  await Promise.all([event(valid),event(valid)]);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].type,'text');
+  assert.equal(sent[0].to,'2348012345678');
+  assert.match(sent[0].text.body,/Tent IDs: 0001, 0002, 0003\./);
+  assert.match(sent[0].text.body,/45,000/);
+  assert.equal((await receipt()).whatsappStatus,'submitted');
+  await event({statuses:[{status:'delivered',biz_opaque_callback_data:sent[0].biz_opaque_callback_data}]});
+  await event({statuses:[{status:'failed',biz_opaque_callback_data:sent[0].biz_opaque_callback_data}]});
+  assert.equal((await receipt()).whatsappStatus,'delivered');
+});

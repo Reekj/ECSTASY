@@ -194,6 +194,10 @@ export function TentConfirmation() {
           <ul className="tent-id-list">{booking.tentIds.map(id=><li key={id}>{id}</li>)}</ul>
         </div>
         <p className="tent-instructions">{booking.instructions}</p>
+        {booking.whatsappStatus==='waiting_for_whatsapp'&&booking.whatsappUrl&&<>
+          <p>To receive your confirmation on WhatsApp, send the prefilled message from the number on your ticket.</p>
+          <a className="outline" href={booking.whatsappUrl}>REQUEST WHATSAPP CONFIRMATION</a>
+        </>}
         <button className="outline" onClick={()=>void copyLink()}>{copied?'LINK COPIED':'COPY PRIVATE BOOKING LINK'}</button>
         <p className="preview-note">Save this private link and show your tent IDs at collection.</p>
       </> : booking.whatsappUrl ? <>
@@ -266,7 +270,7 @@ export function AdminTents() {
           {row.verified_reference&&<small>Verified credit {row.verified_reference}</small>}
         </td>
         <td>{row.email_status.replaceAll('_',' ')}</td>
-        <td>{row.whatsapp_status.replaceAll('_',' ')}</td>
+        <td>{row.whatsapp_status==='waiting_for_whatsapp'?'Waiting for buyer’s WhatsApp message':row.whatsapp_status.replaceAll('_',' ')}</td>
         <td><div className="table-actions">
           {row.method==='paystack'&&['pending','review'].includes(row.status)&&<button disabled={busy} onClick={()=>void action(row.id,'verify')}>Check payment</button>}
           {row.method==='whatsapp_transfer'&&row.status==='pending'&&<details className="tent-approval">

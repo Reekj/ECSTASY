@@ -272,7 +272,7 @@ export async function handleAPI(req,env,ctx){
     if(!env.DB)return fail('Database is unavailable.',503);
     if(path==='/api/status'&&req.method==='GET'){const stats=await getStats(env.DB);return json({open:stats.open,remaining:stats.remaining,capacity:stats.capacity});}
     if(path==='/api/register'&&req.method==='POST')return await register(req,env,ctx);
-    if(path.startsWith('/api/tents/'))return await tentAPI(req,env,ctx,path,{json,fail,body,bytesHex,rateLimit});
+    if(path.startsWith('/api/tents/'))return await tentAPI(req,env,ctx,path,{json,fail,body,bytesHex,rateLimit,sameSecret});
     if(path.startsWith('/api/admin/'))return await admin(req,env,ctx,path);
     const match=path.match(/^\/api\/ticket\/([a-f0-9]{64})(?:\/(qr\.svg|pass\.pdf))?$/);
     if(match&&req.method==='GET'){
