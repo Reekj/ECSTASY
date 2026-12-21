@@ -14,7 +14,8 @@ async function handle(request){
   const env={...process.env};
   const testMode=env.VERCEL_ENV==='preview'&&env.TENT_TEST_MODE==='1';
   if(testMode){
-    // A hosted payment test must use its own DB and never send buyer messages.
+    // Keep preview delivery restricted to tent confirmations for an exact test contact.
+    env.TENT_TEST_BREVO_KEY=env.BREVO_API_KEY;
     env.BREVO_API_KEY='';
     env.RESEND_API_KEY='';
   }

@@ -42,8 +42,11 @@ purchases and export a CSV under **Tent bookings** in `/admin`.
 
 Set `TENT_PAYMENT_METHOD=whatsapp_transfer`, `TENT_PUBLIC_ORIGIN`, and
 `TENT_BOOKING_OPEN=1` in the target environment. A preview must use
-`TENT_TEST_MODE=1` and an isolated Turso database. Preview suppresses actual
-email and WhatsApp confirmations.
+`TENT_TEST_MODE=1` and an isolated Turso database. Preview suppresses ordinary ticket emails and organizer alerts. To test tent
+confirmations, configure `TENT_TEST_RECIPIENT_EMAIL` and
+`TENT_TEST_RECIPIENT_PHONE` (E.164 format) for the preview branch. A test
+booking must use both exact values. Leave these unset to suppress all preview
+delivery.
 
 The buyer provides their active ticket and selects up to 100 tents per
 booking. Checkout saves the total at ₦15,000 per tent and opens a prefilled
@@ -70,7 +73,7 @@ Use `params.tent_ids` in the template to include every ID, for example:
 
 > Thank you for booking with ECSTASY. We received {{ params.amount }} for your
 > tent booking. Your tent IDs are {{ params.tent_ids }}. Each tent includes a
-> bed, two pillows and a blanket. View your booking at {{ params.booking_url }}.
+> bed, two pillows and a blanket. Show these IDs at tent collection.
 
 The event also includes `params.quantity`, `params.booking_reference`, and
 `params.instructions`. Verify that the automation resolves the recipient from
@@ -87,7 +90,7 @@ accepted the event. Check Brevo for actual WhatsApp delivery.
    `TENT_TEST_MODE=1`, the test-mode keys, `TENT_TEST_DATABASE_URL`, and
    `TENT_TEST_DATABASE_AUTH_TOKEN` to the tent branch. The app uses that database
    for the entire preview and uses the Vercel branch URL as the default callback
-   origin. Real email and WhatsApp delivery are disabled in this preview.
+   origin. Preview notifications follow the same test-recipient restriction.
 2. Set `TENT_PAYMENT_METHOD=paystack` and `TENT_BOOKING_OPEN=1` in the isolated
    test environment, redeploy, and check Paystack's callback and webhook. For
    production, set the live key before opening sales.

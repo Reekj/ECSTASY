@@ -28,6 +28,16 @@ function settings(env) {
 }
 
 const whatsappEnabled = env => Boolean(env.BREVO_API_KEY && env.TENT_BREVO_WHATSAPP === '1');
+
+function deliveryEnvironment(env, row) {
+  if (env.VERCEL_ENV !== 'preview') return env;
+  const email = env.TENT_TEST_RECIPIENT_EMAIL?.trim().toLowerCase();
+  const phone = env.TENT_TEST_RECIPIENT_PHONE?.trim();
+  const allowed = env.TENT_TEST_MODE === '1' && email && /^\+[1-9]\d{7,14}$/.test(phone || '') &&
+    (!row || (row.email.toLowerCase() === email && row.phone === phone));
+  return {...env, BREVO_API_KEY:allowed ? env.TENT_TEST_BREVO_KEY : '', RESEND_API_KEY:''};
+}
+
 const originFor = (req, env) => settings(env)?.origin || new URL(req.url).origin;
 const confirmationURL = (origin, token) => origin + '/tent/' + token;
 const findBooking = (db, token) => db.prepare(`SELECT b.*, m.quantity, m.verified_reference
@@ -74,6 +84,7 @@ async function paystack(env, path, data) {
 
 async function deliver(env, row, origin, channel) {
   if (channel === 'whatsapp' && !row.whatsapp_opt_in) return;
+  env = deliveryEnvironment(env, row);
   const configured = channel === 'email' ? emailConfigured(env) : whatsappEnabled(env);
   if (!configured) return;
   // Claim the channel before contacting the provider. A network timeout may mean
@@ -92,7 +103,8 @@ async function deliver(env, row, origin, channel) {
   try {
     if (channel === 'email') {
       await sendEmail(env, {
-        to:row.email, subject:'ECSTASY RAVE tent booking confirmed · ' + row.payment_reference, key:'tent-' + row.payment_reference,
+        to:row.email, subject:(env.VERCEL_ENV === 'preview' ? '[TEST] ' : '') +
+          'ECSTASY RAVE tent booking confirmed · ' + row.payment_reference, key:'tent-' + row.payment_reference,
         html:`<h1>Your ECSTASY tent booking is confirmed</h1><p>Thanks for booking, ${escape(row.name)}.</p>
           <p>Booking ${escape(row.payment_reference)}<br>${quantity} ${quantity === 1 ? 'tent' : 'tents'}<br>
           <strong>${quantity === 1 ? 'Tent ID' : 'Tent IDs'} ${ids}</strong><br>Paid ${escape(amount)}</p>
@@ -224,8 +236,9 @@ export async function tentAPI(req, env, ctx, path, helpers) {
     const reference = bankTransfer ? 'TR' + bytesHex(5).toUpperCase() : 'tent-' + bytesHex(16);
     // Use the confirmed pass as proof and reuse the contact information on it.
     // Guard the write against cancellation and the finite four-digit ID space.
-    const emailStatus = emailConfigured(env) ? 'pending' : 'not_configured';
-    const whatsappStatus = input.whatsapp !== true ? 'opted_out' : whatsappEnabled(env) ? 'pending' : 'not_configured';
+    const deliveryEnv = deliveryEnvironment(env);
+    const emailStatus = emailConfigured(deliveryEnv) ? 'pending' : 'not_configured';
+    const whatsappStatus = input.whatsapp !== true ? 'opted_out' : whatsappEnabled(deliveryEnv) ? 'pending' : 'not_configured';
     const createBooking = env.DB.prepare(`
       INSERT INTO tent_bookings (token,payment_reference,ticket_reference,name,email,phone,whatsapp_opt_in,
         offer_name,instructions,amount_kobo,status,created_at,email_status,whatsapp_status)
@@ -323,7 +336,8 @@ export async function tentAdmin(req, env, ctx, path, {json, fail, body, headers,
         quantity:quantityOf(row), tent_ids:tentIds, tent_id:tentIds[0] || null};
     });
     if (path === '/api/admin/tents') {
-      return json({bookings, email:emailConfigured(env), whatsapp:whatsappEnabled(env)});
+      const deliveryEnv = deliveryEnvironment(env);
+      return json({bookings, email:emailConfigured(deliveryEnv), whatsapp:whatsappEnabled(deliveryEnv)});
     }
     const columns = [...adminColumns,'quantity','method','tent_ids',...manualColumns];
     const csv = [columns.join(','), ...bookings.map(row => columns.map(field => csvCell(row[field])).join(','))].join('\r\n');
@@ -362,7 +376,8 @@ export async function tentAdmin(req, env, ctx, path, {json, fail, body, headers,
       return json({status:result.status});
     }
     if (row.status !== 'paid' || (channel === 'whatsapp' && !row.whatsapp_opt_in)) return fail('This message cannot be sent.', 409);
-    if (channel === 'email' ? !emailConfigured(env) : !whatsappEnabled(env)) return fail('This channel is not configured.', 503);
+    const deliveryEnv = deliveryEnvironment(env, row);
+    if (channel === 'email' ? !emailConfigured(deliveryEnv) : !whatsappEnabled(deliveryEnv)) return fail('This channel is not configured for this recipient.', 503);
     const stale = new Date(Date.now() - 120000).toISOString();
     await env.DB.prepare(`UPDATE tent_bookings SET ${channel}_status='pending' WHERE token=? AND
       (${channel}_status IN ('failed','not_configured') OR (${channel}_status='sending' AND ${channel}_updated_at<?))`)

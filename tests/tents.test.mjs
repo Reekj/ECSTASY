@@ -189,8 +189,20 @@ test('WhatsApp requests update the ticket and manual approvals assign one ID per
   assert.equal(sent.find(message=>message.event_name).event_properties.quantity,3);
   assert.equal((await request(destinations[winner],credit,true)).status,200);
   assert.equal(sent.length,2);
+  // Turning delivery on in Preview still blocks a nonmatching test contact.
+  env.VERCEL_ENV='preview';
+  env.TENT_TEST_MODE='1';
+  env.TENT_TEST_BREVO_KEY=env.BREVO_API_KEY;
+  env.BREVO_API_KEY='';
+  env.TENT_TEST_RECIPIENT_EMAIL='other@example.com';
+  env.TENT_TEST_RECIPIENT_PHONE='+2348012345678';
   const next=await request(destinations[loser],{...credit,bankReference:'BANK-CREDIT-00002'},true);
   assert.deepEqual((await next.json()).tentIds,['0004','0005','0006']);
+  assert.equal(sent.length,2);
+  env.TENT_TEST_RECIPIENT_EMAIL='buyer@example.com';
+  assert.equal((await request(destinations[loser],{...credit,bankReference:'BANK-CREDIT-00002'},true)).status,200);
+  assert.equal(sent.length,4);
+  assert.match(sent.find(message=>message.subject?.startsWith('[TEST]')).htmlContent,/Tent IDs 0004, 0005, 0006/);
   const tickets=(await pass()).tentBookings;
   assert.ok(tickets.every(booking=>booking.status==='paid'));
   assert.deepEqual(tickets.flatMap(booking=>booking.tentIds).sort(),['0001','0002','0003','0004','0005','0006']);
