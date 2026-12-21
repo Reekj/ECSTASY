@@ -3,6 +3,7 @@ import {PDFDocument,StandardFonts,rgb} from 'pdf-lib';
 import {EVENT} from './event.js';
 import {LOGO_PNG_BASE64} from './logo.js';
 import {emailConfigured,sendEmail} from './email.js';
+import {tentAPI,tentAdmin} from './tents.js';
 const headers = {'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow'};
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{...headers,'Content-Type':'application/json; charset=utf-8'}});
 const fail=(message,status=400)=>json({error:message},status);
@@ -133,14 +134,15 @@ async function notifyOrganizer(env,row,origin,fetcher=fetch){
   await env.DB.prepare('UPDATE organizer_notifications SET status=?,updated_at=?,error=? WHERE reservation_id=? AND updated_at=?')
     .bind(error?'failed':'sent',time(),error,row.id,started).run();
 }
-async function rateLimit(req,env){
+async function rateLimit(req,env,scope='ticket',limit=40){
   // Hash the IP for a short-lived rate bucket; no raw IP is stored.
   const ip=req.headers.get('cf-connecting-ip')||req.headers.get('x-real-ip')||(req.headers.get('x-forwarded-for')||'').split(',')[0].trim()||req.headers.get('x-local-client-ip')||'unknown';
   const hour=Math.floor(Date.now()/3600000);
-  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ip+'|'+hour))),b=>b.toString(16).padStart(2,'0')).join('');
+  const bucket=ip+'|'+hour+(scope==='ticket'?'':'|'+scope);
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(bucket))),b=>b.toString(16).padStart(2,'0')).join('');
   const now=Date.now();const res=await env.DB.prepare('INSERT INTO rate_limits(bucket,hits,expires_at) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits').bind(hash,now+7200000).first();
   await env.DB.prepare('DELETE FROM rate_limits WHERE expires_at<?').bind(now).run();
-  return Number(res?.hits||0)<=40;
+  return Number(res?.hits||0)<=limit;
 }
 async function register(req,env,ctx){
   const data=await body(req);const valid=normalized(data);if(valid.error)return fail(valid.error);
@@ -189,6 +191,7 @@ async function admin(req,env,ctx,path){
   const owner=auth(req,env);
   if(path==='/api/admin/session'&&req.method==='GET')return json({authorized:Boolean(owner),signedIn:Boolean(req.headers.get('oai-authenticated-user-id')),local:Boolean(adminToken(env))});
   if(!owner)return fail('Organizer access required.',401);
+  if(path==='/api/admin/tents'||path.startsWith('/api/admin/tents/'))return tentAdmin(req,env,ctx,path,{json,fail,body,headers,csvCell});
   if(path==='/api/admin/overview'&&req.method==='GET'){
     const notify=organizerEmailConfigured(env);
     const alerts=notify?', n.status AS organizer_email_status, n.error AS organizer_email_error':'';
@@ -269,6 +272,7 @@ export async function handleAPI(req,env,ctx){
     if(!env.DB)return fail('Database is unavailable.',503);
     if(path==='/api/status'&&req.method==='GET'){const stats=await getStats(env.DB);return json({open:stats.open,remaining:stats.remaining,capacity:stats.capacity});}
     if(path==='/api/register'&&req.method==='POST')return await register(req,env,ctx);
+    if(path.startsWith('/api/tents/'))return await tentAPI(req,env,ctx,path,{json,fail,body,bytesHex,rateLimit});
     if(path.startsWith('/api/admin/'))return await admin(req,env,ctx,path);
     const match=path.match(/^\/api\/ticket\/([a-f0-9]{64})(?:\/(qr\.svg|pass\.pdf))?$/);
     if(match&&req.method==='GET'){

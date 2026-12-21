@@ -22,7 +22,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(!staticMode){res.writeHead(404);res.end('Local API server. Open the Vite frontend.');return}
     let file=path.resolve(root,'.'+url.pathname);if(!file.startsWith(root+path.sep)&&file!==root){res.writeHead(403);res.end();return}
-    if(url.pathname==='/'||url.pathname==='/admin'||url.pathname.startsWith('/ticket/'))file=path.join(root,'index.html');
+    if(['/','/admin','/tents'].includes(url.pathname)||/^\/(ticket|tent)\/[a-f0-9]{64}$/.test(url.pathname))file=path.join(root,'index.html');
     const data=await fs.readFile(file),h={'Content-Type':mime[path.extname(file)]||'application/octet-stream','Referrer-Policy':'no-referrer','Cache-Control':'no-store'};let status=200,output=data;
     if(path.extname(file)==='.mp3'){h['Accept-Ranges']='bytes';const r=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);if(r){const start=Number(r[1]),end=r[2]?Math.min(Number(r[2]),data.length-1):data.length-1;if(start>end){res.writeHead(416,{'Content-Range':'bytes */'+data.length});res.end();return}status=206;output=data.subarray(start,end+1);h['Content-Range']='bytes '+start+'-'+end+'/'+data.length;}}
     h['Content-Length']=String(output.length);res.writeHead(status,h);res.end(req.method==='HEAD'?undefined:output);

@@ -30,3 +30,38 @@ Brevo Free includes 300 messages per day. A full event of 190 new reservations u
 - If it says `Database is unavailable`, the Turso variables are missing or wrong. Fix them and redeploy.
 
 Local development (`npm run dev`) is unchanged and still uses the local SQLite file.
+
+## Tent checkout
+
+A confirmed ECSTASY ticket is required to buy a ₦15,000 tent. Buyers can
+open checkout from their pass or paste their private ticket link on `/tents`.
+A verified payment creates a unique four-digit tent ID. Organizers can find
+purchases and export a CSV under **Tent bookings** in `/admin`.
+
+1. Set `TENT_PUBLIC_ORIGIN` to the HTTPS origin for that environment and
+   `PAYSTACK_SECRET_KEY` as a server-only variable. Set Paystack's webhook URL
+   to that origin followed by `/api/tents/webhook`. If using a separate Paystack
+   signing secret, store it as `PAYSTACK_WEBHOOK_SECRET`. For Preview, scope
+   `TENT_TEST_MODE=1`, the test-mode keys, `TENT_TEST_DATABASE_URL`, and
+   `TENT_TEST_DATABASE_AUTH_TOKEN` to the tent branch. The app uses that database
+   for the entire preview and uses the Vercel branch URL as the default callback
+   origin. Real email and WhatsApp delivery are disabled in this preview.
+2. The website reuses the configured transactional email sender. To enable
+   WhatsApp, connect the WhatsApp Business number in Brevo and use an approved
+   Utility template in a custom-event automation triggered by
+   `ecstasy_tent_paid`. Template variables are `params.tent_id`,
+   `params.tent_name`, `params.amount`, `params.instructions`, and
+   `params.booking_url`. Verify that the automation resolves the recipient
+   from the WhatsApp number and uses the event fields, then enable
+   `TENT_BREVO_WHATSAPP=1`. The dashboard's **queued** status means Brevo
+   accepted the event. Check Brevo for actual WhatsApp delivery.
+3. Set `TENT_BOOKING_OPEN=1` in the isolated test environment, redeploy, and
+   test Paystack's callback and webhook, the customer confirmation, and the
+   CSV. Check the messaging channels separately using controlled recipient
+   addresses. Enable production sales after confirming the offer and reviewing
+   any outstanding test or payment reconciliation issues.
+
+Buyers can resume a pending Paystack checkout from their private confirmation
+page. The dashboard can recheck Paystack and retry failed notifications. Keep
+private confirmation links, exported contact details, and API credentials out
+of public channels.

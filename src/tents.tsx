@@ -1,0 +1,243 @@
+import React,{useEffect,useState} from 'react';
+import {api,downloadAdminCsv,errorText,post} from './api';
+
+type Offer = {open:false}|{open:true,name:string,amount:number,instructions:string,whatsapp:boolean};
+type Booking = {
+  status:'initializing'|'pending'|'paid'|'checkout_failed'|'review';
+  tentId:string|null;
+  name:string;
+  amount:number;
+  instructions:string|null;
+  checkoutUrl:string|null;
+  emailStatus:string;
+  whatsappStatus:string;
+};
+const money = (kobo:number) => new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(kobo/100);
+const storageKey = 'ecstasy-tent-checkout';
+const readCheckout = () => {
+  try { return sessionStorage.getItem(storageKey) || ''; }
+  catch { return ''; }
+};
+function rememberCheckout(token:string) {
+  try { sessionStorage.setItem(storageKey,token); } catch { /* The confirmation URL still works. */ }
+}
+function privateToken() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+
+export function useTentOffer() {
+  const [offer,setOffer]=useState<Offer|null>(null);
+  useEffect(()=>{
+    let current=true;
+    void api<Offer>('/api/tents/status').then(result=>{if(current)setOffer(result)}).catch(()=>{});
+    return ()=>{current=false};
+  },[]);
+  return offer;
+}
+
+export function TentSection({offer}:{offer:Offer|null}) {
+  if(!offer?.open)return null;
+  return <section className="cream tent-section" id="tents" aria-labelledby="tents-title">
+    <div><h2 id="tents-title">BOOK A TENT.</h2><p>{offer.name}</p></div>
+    <div className="tent-section-action">
+      <strong>{money(offer.amount)}</strong>
+      <a className="solid" href="/tents">BOOK A TENT</a>
+      <small>An ECSTASY ticket is required.</small>
+    </div>
+  </section>;
+}
+
+function TentShell({children}:{children:React.ReactNode}) {
+  return <main className="ticket-page mint"><div className="ticket-page-wrap tent-page-wrap">
+    <a href="/" aria-label="Back to ECSTASY"><img className="logo-symbol" src="/assets/logo.png" alt="ECSTASY" width="84" height="54"/></a>
+    {children}
+    <a className="outline" href="/#tickets">BACK TO ECSTASY</a>
+  </div></main>;
+}
+
+export function TentCheckout() {
+  const [offer,setOffer]=useState<Offer|null>(null);
+  const [resume,setResume]=useState('');
+  const [passToken,setPassToken]=useState('');
+
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  useEffect(()=>{
+    let current=true;
+    void api<Offer>('/api/tents/status').then(result=>{if(current)setOffer(result)}).catch(e=>{if(current)setError(errorText(e))});
+    const supplied=new URLSearchParams(location.hash.slice(1)).get('ticket')||'';
+    if(/^[a-f0-9]{64}$/.test(supplied)){
+      setPassToken(supplied);
+      history.replaceState(null,'',location.pathname);
+    }
+    const saved=readCheckout();
+    if(saved)void api<Booking>('/api/tents/'+saved).then(result=>{
+      if(current&&result.status!=='checkout_failed')setResume(saved);
+    }).catch(()=>{});
+    return ()=>{current=false};
+  },[]);
+  async function checkout(event:React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(busy||!offer?.open)return;
+    setError('');
+    const form=new FormData(event.currentTarget);
+    const ticketLink=String(form.get('ticketLink')||'').trim();
+    const ticketToken=passToken||ticketLink.match(/^https?:\/\/[^/]+\/ticket\/([a-f0-9]{64})\/?(?:[?#].*)?$/i)?.[1].toLowerCase();
+    if(!ticketToken){setError('Paste the private ticket link from your ECSTASY confirmation email.');return;}
+    setBusy(true);
+    const token=privateToken();
+    rememberCheckout(token);
+    try {
+      const result=await post<Booking>('/api/tents/checkout',{
+        token,ticketToken,
+        amount:offer.amount,privacy:form.has('privacy'),whatsapp:form.has('whatsapp'),website:form.get('website'),
+      });
+      if(result.checkoutUrl)location.assign(result.checkoutUrl);
+      else location.assign('/tent/'+token);
+    } catch(e) {
+      // Recover the saved checkout if the network dropped after it was created.
+      const existing=await api<Booking>('/api/tents/'+token).catch(()=>null);
+      if(existing&&existing.status!=='checkout_failed')setResume(token);
+      setError(errorText(e));
+      setBusy(false);
+    }
+  }
+  return <TentShell><article className="pass tent-card">
+    <h1>BOOK A TENT.</h1>
+    {error&&<p className="reg-error" role="alert">{error}</p>}
+    {resume&&<a className="outline" href={'/tent/'+resume}>VIEW YOUR LAST BOOKING</a>}
+    {!offer ? !error&&<p role="status">Checking tent availability…</p> : !offer.open ? <p>Tent bookings are closed.</p> : <>
+      <div className="tent-offer"><h2>{offer.name}</h2><strong>{money(offer.amount)}</strong></div>
+      <p className="tent-instructions">{offer.instructions}</p>
+      <form className="tent-form" onSubmit={checkout}>
+        {passToken ? <div className="tent-actions">
+          <p>Using the ECSTASY pass you opened this page from.</p>
+          <button className="outline" type="button" onClick={()=>setPassToken('')}>USE A DIFFERENT TICKET</button>
+        </div> : <div className="tent-fields">
+          <label>Private ECSTASY ticket link<input name="ticketLink" type="url" autoComplete="off"
+            placeholder="Paste the link from your ticket email" required /></label>
+        </div>}
+        <input name="website" tabIndex={-1} autoComplete="off" hidden aria-hidden />
+        <label className="tent-check"><input name="privacy" type="checkbox" required />Use the contact details on my ticket to process this booking and email my tent confirmation.</label>
+        {offer.whatsapp&&<label className="tent-check"><input name="whatsapp" type="checkbox" />Also send my confirmation to the WhatsApp number on my ticket.</label>}
+        <button className="solid" type="submit" disabled={busy}>{busy?'OPENING PAYSTACK…':'PAY '+money(offer.amount)}</button>
+      </form>
+    </>}
+  </article></TentShell>;
+}
+
+export function TentConfirmation() {
+  const token=location.pathname.split('/')[2]||'';
+  const path='/api/tents/'+token;
+  const [booking,setBooking]=useState<Booking|null>(null);
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [copied,setCopied]=useState(false);
+  useEffect(()=>{
+    let current=true;
+    rememberCheckout(token);
+    const returning=new URLSearchParams(location.search).has('reference')||new URLSearchParams(location.search).has('trxref');
+    if(returning)history.replaceState(null,'',location.pathname);
+    const load=returning?post<Booking>(path+'/verify',{}):api<Booking>(path);
+    void load.catch(async e=>{
+      if(!returning)throw e;
+      const result=await api<Booking>(path);
+      if(current)setError(errorText(e));
+      return result;
+    }).then(result=>{if(current)setBooking(result)}).catch(e=>{if(current)setError(errorText(e))});
+    return ()=>{current=false};
+  },[path,token]);
+  useEffect(()=>{
+    if(!booking||!['pending','initializing'].includes(booking.status))return;
+    const timer=setInterval(()=>{void api<Booking>(path).then(setBooking).catch(()=>{})},5000);
+    return ()=>clearInterval(timer);
+  },[path,booking?.status]);
+  async function checkPayment() {
+    setBusy(true);
+    setError('');
+    try { setBooking(await post<Booking>(path+'/verify',{})); }
+    catch(e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  async function copyLink() {
+    try { await navigator.clipboard.writeText(location.origin+location.pathname);setCopied(true); }
+    catch { setError('Copy the booking link from your address bar.'); }
+  }
+  return <TentShell><article className="pass tent-card">
+    <h1>{booking?.status==='paid'?'TENT CONFIRMED.':'YOUR TENT BOOKING.'}</h1>
+    {error&&<p className="reg-error" role="alert">{error}</p>}
+    {!booking ? !error&&<p role="status">Loading your booking…</p> : <>
+      <div className="tent-offer"><h2>{booking.name}</h2><strong>{booking.status==='paid'?'Paid ':''}{money(booking.amount)}</strong></div>
+      {booking.status==='paid' ? <>
+        <div className="tent-id"><span>TENT ID</span><strong>{booking.tentId}</strong></div>
+        <p className="tent-instructions">{booking.instructions}</p>
+        <button className="outline" onClick={()=>void copyLink()}>{copied?'LINK COPIED':'COPY PRIVATE BOOKING LINK'}</button>
+        <p className="preview-note">Save this private link and show your tent ID at collection.</p>
+      </> : booking.status==='pending' ? <>
+        <p>Payment is awaiting confirmation. If you already paid, check your payment before trying again.</p>
+        <div className="tent-actions">
+          <button className="solid" disabled={busy} onClick={()=>void checkPayment()}>{busy?'CHECKING…':'CHECK PAYMENT'}</button>
+          {booking.checkoutUrl&&<a className="outline" href={booking.checkoutUrl}>RETURN TO PAYSTACK</a>}
+        </div>
+      </> : booking.status==='review' ? <p>Your payment requires organizer review. Keep this link and your Paystack receipt.</p>
+        : booking.status==='initializing' ? <p role="status">Preparing your checkout…</p>
+        : <a className="solid" href="/tents">START A NEW CHECKOUT</a>}
+    </>}
+  </article></TentShell>;
+}
+
+type TentRow={
+  id:string; tent_id:string|null; ticket_reference:string; name:string; email:string; phone:string; offer_name:string;
+  amount_kobo:number; status:Booking['status']; payment_reference:string; paid_at:string|null;
+  email_status:string; whatsapp_status:string;
+};
+type TentRecords={bookings:TentRow[],email:boolean,whatsapp:boolean};
+
+export function AdminTents() {
+  const [data,setData]=useState<TentRecords|null>(null);
+  const [search,setSearch]=useState('');
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const refresh=async()=>{try{setData(await api<TentRecords>('/api/admin/tents'))}catch(e){setError(errorText(e))}};
+  useEffect(()=>{void refresh();const timer=setInterval(refresh,15000);return()=>clearInterval(timer)},[]);
+  const rows=data?.bookings.filter(row=>
+    [row.tent_id,row.ticket_reference,row.name,row.email,row.phone,row.payment_reference].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())),
+  )||[];
+  async function action(id:string,channel:string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result=await post<{status:string}>('/api/admin/tents/'+id+'/'+channel,{});
+      setNotice((channel==='verify'?'Payment':channel==='email'?'Email':'WhatsApp')+' status · '+result.status.replaceAll('_',' '));
+      await refresh();
+    } catch(e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  return <section id="tent-records" aria-labelledby="tent-records-title">
+    <div className="admin-heading attendee-heading">
+      <h2 id="tent-records-title">TENT BOOKINGS ({data?.bookings.length??0})</h2>
+      <button className="outline" onClick={()=>void downloadAdminCsv('/api/admin/tents/export','ecstasy-tent-bookings.csv').catch(e=>setError(errorText(e)))}>EXPORT TENT CSV</button>
+    </div>
+    {error&&<p className="reg-error" role="alert">{error}</p>}
+    {notice&&<p className="admin-notice" role="status">{notice}</p>}
+    <div className="admin-filters"><input aria-label="Search tent bookings" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search tent ID, ticket, contact or payment reference…"/></div>
+    <div className="admin-table-wrap"><table className="admin-table">
+      <thead><tr><th>Tent ID</th><th>Buyer</th><th>Payment</th><th>Email</th><th>WhatsApp</th><th>Actions</th></tr></thead>
+      <tbody>{rows.map(row=><tr key={row.id}>
+        <td><b>{row.tent_id||'—'}</b><small>{row.offer_name}<br/>{row.ticket_reference}</small></td>
+        <td><b>{row.name}</b><small>{row.email}<br/>{row.phone}</small></td>
+        <td>{money(row.amount_kobo)} · {row.status.replaceAll('_',' ')}<small>{row.payment_reference}</small></td>
+        <td>{row.email_status.replaceAll('_',' ')}</td>
+        <td>{row.whatsapp_status.replaceAll('_',' ')}</td>
+        <td><div className="table-actions">
+          {['pending','review'].includes(row.status)&&<button disabled={busy} onClick={()=>void action(row.id,'verify')}>Check payment</button>}
+          {row.status==='paid'&&data?.email&&['pending','sending','failed','not_configured'].includes(row.email_status)&&<button disabled={busy} onClick={()=>void action(row.id,'email')}>Retry email</button>}
+          {row.status==='paid'&&data?.whatsapp&&['pending','sending','failed','not_configured'].includes(row.whatsapp_status)&&<button disabled={busy} onClick={()=>void action(row.id,'whatsapp')}>Retry WhatsApp</button>}
+        </div></td>
+      </tr>)}
+      {!rows.length&&<tr><td colSpan={6}>{data?'No matching tent bookings.':'Loading tent bookings…'}</td></tr>}</tbody>
+    </table></div>
+  </section>;
+}

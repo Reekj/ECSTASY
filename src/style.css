@@ -72,3 +72,57 @@
     width: 100%;
   }
 }
+
+.tent-section {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: clamp(20px, 5vw, 80px);
+  padding: clamp(32px, 8vw, 112px) clamp(24px, 9vw, 128px);
+  background: var(--cream);
+  color: var(--ink);
+}
+.tent-section h2, .tent-card h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: clamp(64px, 11vw, 160px);
+  line-height: .82;
+  letter-spacing: -.035em;
+}
+.tent-section p { margin: 16px 0 0; }
+.tent-section-action { display: grid; gap: 10px; justify-items: start; }
+.tent-section-action strong { font-size: clamp(24px, 4vw, 42px); }
+.tent-page-wrap { width: min(100%, 640px); }
+.tent-card { display: grid; gap: 18px; }
+.tent-card h1 { font-size: clamp(48px, 9vw, 94px); }
+.tent-card p { margin: 0; }
+.tent-card > .outline { justify-self: start; }
+.tent-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.tent-offer h2 { font: inherit; font-weight: 700; margin: 0; }
+.tent-instructions { white-space: pre-line; overflow-wrap: anywhere; }
+.tent-form, .tent-fields { display: grid; gap: 14px; }
+.tent-fields label { display: grid; gap: 5px; font-weight: 700; }
+.tent-fields input {
+  width: 100%;
+  border: 1px solid currentColor;
+  padding: 12px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+.tent-check { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; }
+.tent-check input { margin-top: 4px; accent-color: var(--ink); }
+.tent-id { display: grid; gap: 6px; background: var(--orange); padding: 18px; }
+.tent-id strong { font-size: clamp(52px, 13vw, 90px); line-height: 1; font-variant-numeric: tabular-nums; }
+.tent-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+#tent-records { scroll-margin: 20px; }
+@media (max-width: 650px) {
+  .tent-section { grid-template-columns: 1fr; }
+}

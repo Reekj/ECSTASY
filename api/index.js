@@ -11,8 +11,15 @@ async function handle(request){
   const init={method:request.method,headers:request.headers};
   if(!['GET','HEAD'].includes(request.method)){init.body=await request.arrayBuffer();}
   const req=new Request(url,init);
+  const env={...process.env};
+  const testMode=env.VERCEL_ENV==='preview'&&env.TENT_TEST_MODE==='1';
+  if(testMode){
+    // A hosted payment test must use its own DB and never send buyer messages.
+    env.BREVO_API_KEY='';
+    env.RESEND_API_KEY='';
+  }
   let DB=null;
-  try{DB=await getDB();}catch(e){console.error('Database connection failed:',e?.message);}
-  return handleAPI(req,{...process.env,DB},{waitUntil});
+  try{DB=await getDB(testMode);}catch(e){console.error('Database connection failed:',e?.name||'Error');}
+  return handleAPI(req,{...env,DB},{waitUntil});
 }
 export const GET=handle,POST=handle,PUT=handle,PATCH=handle,DELETE=handle,HEAD=handle;

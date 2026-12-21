@@ -7,7 +7,9 @@
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api?__path=:path*" },
     { "source": "/admin", "destination": "/index.html" },
-    { "source": "/ticket/:token", "destination": "/index.html" }
+    { "source": "/ticket/:token", "destination": "/index.html" },
+    { "source": "/tents", "destination": "/index.html" },
+    { "source": "/tent/:token", "destination": "/index.html" }
   ],
   "headers": [
     {
@@ -19,7 +21,7 @@
       ]
     },
     {
-      "source": "/(admin|ticket/.*)",
+      "source": "/(admin|ticket/.*|tent/.*)",
       "headers": [
         { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
         { "key": "Cache-Control", "value": "no-store" }

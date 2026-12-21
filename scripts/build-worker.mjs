@@ -13,7 +13,7 @@ export default {async fetch(req,env,ctx){const path=new URL(req.url).pathname;
 if(path==='/api'||path.startsWith('/api/'))return handleAPI(req,env,ctx);
 if(req.method!=='GET'&&req.method!=='HEAD')return new Response('Method not allowed',{status:405});
 if(path.startsWith('/assets/')&&!assets[path])return new Response('Not found',{status:404});
-if(!assets[path]&&path!=='/'&&path!=='/admin'&&!/^\\/ticket\\/[a-f0-9]{64}$/.test(path))return new Response('Not found',{status:404});
+if(!assets[path]&&path!=='/'&&path!=='/admin'&&path!=='/tents'&&!/^\\/(?:ticket|tent)\\/[a-f0-9]{64}$/.test(path))return new Response('Not found',{status:404});
 const entry=assets[path]||assets['/index.html'];const h={...security,'Content-Type':entry[0],'Cache-Control':path.startsWith('/assets/')?'public,max-age=3600':'no-store'};
 if(!path.startsWith('/assets/'))h['X-Robots-Tag']='noindex, nofollow';
 const data=bytes(entry[1]);let status=200,body=data;
