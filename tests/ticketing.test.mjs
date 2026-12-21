@@ -36,6 +36,23 @@ test('concurrent registrations do not exceed 190 seats',async()=>{
  assert.equal((await responses.find(r=>r.status===409).json()).error,'All 190 passes have been reserved.');
  const {stats,attendees}=await(await call(env,'/api/admin/overview','GET',undefined,true)).json();
  assert.equal(stats.registered,190);assert.equal(stats.remaining,0);assert.equal(attendees.length,190);
+ await call(env,'/api/admin/settings','POST',{open:false},true);
+ const extend=(additional,admin=true,expectedCapacity=190)=>call(env,'/api/admin/capacity','POST',{additional,expectedCapacity},admin);
+ assert.equal((await extend(2,false)).status,401);
+ for(const invalid of [0,-1,1.5,'2',Number.MAX_SAFE_INTEGER]){
+  assert.equal((await extend(invalid)).status,400);
+ }
+ const extensions=await Promise.all([extend(2),extend(2)]);
+ assert.deepEqual(extensions.map(response=>response.status).sort(),[200,409]);
+ assert.deepEqual(await(await call(env,'/api/status')).json(),{open:false,remaining:2,capacity:192});
+ assert.equal((await book(env,206)).status,409);
+ await open(env);
+ const extra=await Promise.all([206,207,208].map(i=>book(env,i)));
+ assert.equal(extra.filter(response=>response.status===201).length,2);
+ const accepted=await extra.find(response=>response.status===201).json();
+ assert.equal(accepted.ticket.event.capacity,192);
+ assert.equal((await extra.find(response=>response.status===409).json()).error,'All 192 passes have been reserved.');
+ assert.deepEqual(await(await call(env,'/api/status')).json(),{open:true,remaining:0,capacity:192});
  env.DB.close();
 });
 test('QR decodes correctly, PDF downloads, and concurrent check-in is single use',async()=>{

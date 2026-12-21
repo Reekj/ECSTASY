@@ -51,13 +51,22 @@ function normalized(p){
 }
 const organizerEmails=env=>[...new Set((env.TICKET_NOTIFY_EMAIL||'').split(',').map(email=>email.trim().toLowerCase()).filter(Boolean))];
 const organizerEmailConfigured=env=>emailConfigured(env)&&organizerEmails(env).length>0;
+const capacitySql='COALESCE((SELECT capacity FROM event_capacity WHERE id=1), ?)';
 async function getStats(db){
-  const row=await db.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN checked_in_at IS NOT NULL THEN 1 ELSE 0 END),0) AS checked_in FROM reservations WHERE status='confirmed'").first();
-  const settings=await db.prepare('SELECT registration_open FROM event_settings WHERE id=1').first();
-  return {capacity:EVENT.capacity,registered:Number(row?.total||0),checkedIn:Number(row?.checked_in||0),remaining:Math.max(0,EVENT.capacity-Number(row?.total||0)),open:Boolean(settings?.registration_open)};
+  const row=await db.prepare(`
+    SELECT COUNT(*) AS total, COUNT(checked_in_at) AS checked_in,
+      ${capacitySql} AS capacity,
+      (SELECT registration_open FROM event_settings WHERE id=1) AS registration_open
+    FROM reservations WHERE status='confirmed'
+  `).bind(EVENT.capacity).first();
+  const capacity=Number(row.capacity), registered=Number(row.total);
+  return {capacity,registered,checkedIn:Number(row.checked_in),remaining:Math.max(0,capacity-registered),open:Boolean(row.registration_open)};
 }
-async function dbTicket(db,token){if(!/^[a-f0-9]{64}$/.test(token))return null;return db.prepare('SELECT * FROM reservations WHERE token=?').bind(token).first();}
-function publicTicket(row){return {name:row.name,reference:row.reference,token:row.token,status:row.status,checkedIn:Boolean(row.checked_in_at),emailStatus:row.email_status,createdAt:row.created_at,event:EVENT};}
+async function dbTicket(db,token){
+  if(!/^[a-f0-9]{64}$/.test(token))return null;
+  return db.prepare(`SELECT *, ${capacitySql} AS event_capacity FROM reservations WHERE token=?`).bind(EVENT.capacity,token).first();
+}
+function publicTicket(row){return {name:row.name,reference:row.reference,token:row.token,status:row.status,checkedIn:Boolean(row.checked_in_at),emailStatus:row.email_status,createdAt:row.created_at,event:{...EVENT,capacity:Number(row.event_capacity)}};}
 function qrMatrix(token){return QRCode.create('ECSTASY:'+token,{errorCorrectionLevel:'M'}).modules;}
 function qrSvg(token){
   const m=qrMatrix(token), size=m.size, pad=4, n=size+pad*2;let path='';
@@ -142,12 +151,21 @@ async function register(req,env,ctx){
   // email/phone constraints reject concurrent duplicate requests.
   let result;
   try{
-    result=await env.DB.prepare("INSERT INTO reservations(id,reference,token,name,email,phone,arrival_ack,privacy_ack,created_at,email_status) SELECT ?,?,?,?,?,?,1,1,?,? WHERE COALESCE((SELECT registration_open FROM event_settings WHERE id=1),0)=1 AND (SELECT COUNT(*) FROM reservations WHERE status='confirmed')<?").bind(id,ref,token,valid.name,valid.email,valid.phone,time(),initial,EVENT.capacity).run();
+    result=await env.DB.prepare(`
+      INSERT INTO reservations(id,reference,token,name,email,phone,arrival_ack,privacy_ack,created_at,email_status)
+      SELECT ?,?,?,?,?,?,1,1,?,?
+      WHERE COALESCE((SELECT registration_open FROM event_settings WHERE id=1),0)=1
+        AND (SELECT COUNT(*) FROM reservations WHERE status='confirmed')<${capacitySql}
+    `).bind(id,ref,token,valid.name,valid.email,valid.phone,time(),initial,EVENT.capacity).run();
   }catch(err){
     if(/constraint|unique/i.test(String(err)))return fail('A reservation already exists for these contact details. Contact the organizer for help.',409);
     throw err;
   }
-  if(!result.meta?.changes){const state=await getStats(env.DB);return fail(state.remaining===0?`All ${EVENT.capacity} passes have been reserved.`:'Registration is currently closed.',409);}
+  if(!result.meta?.changes){
+    const state=await getStats(env.DB);
+    if(state.remaining===0)return fail(`All ${state.capacity} passes have been reserved.`,409);
+    return fail(state.open?'Ticket availability changed. Please try again.':'Registration is currently closed.',409);
+  }
   const row=await dbTicket(env.DB,token);
   if(emailConfigured(env)){
     const origin=new URL(req.url).origin;
@@ -188,6 +206,21 @@ async function admin(req,env,ctx,path){
   if(path==='/api/admin/settings'&&req.method==='POST'){
     const data=await body(req);if(typeof data.open!=='boolean')return fail('Invalid setting.');
     await env.DB.prepare('INSERT INTO event_settings(id,registration_open,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET registration_open=excluded.registration_open,updated_at=excluded.updated_at').bind(data.open?1:0,time()).run();
+    return json({stats:await getStats(env.DB)});
+  }
+  if(path==='/api/admin/capacity'&&req.method==='POST'){
+    const {additional,expectedCapacity}=await body(req);
+    if(!Number.isSafeInteger(additional)||additional<1)return fail('Enter a positive whole number of tickets.');
+    if(!Number.isSafeInteger(expectedCapacity)||expectedCapacity<1)return fail('A valid current capacity is required.');
+    const capacity=expectedCapacity+additional;
+    if(!Number.isSafeInteger(capacity))return fail('That would exceed the supported ticket capacity.');
+    // Apply once against the capacity the organizer saw, even if requests are retried.
+    const result=await env.DB.prepare(`
+      INSERT INTO event_capacity(id,capacity)
+      SELECT 1, ? WHERE ${capacitySql} = ?
+      ON CONFLICT(id) DO UPDATE SET capacity=excluded.capacity
+    `).bind(capacity,EVENT.capacity,expectedCapacity).run();
+    if(!result.meta?.changes)return fail('Capacity changed. Check the current total before adding tickets again.',409);
     return json({stats:await getStats(env.DB)});
   }
   if(path==='/api/admin/scan'&&req.method==='POST'){

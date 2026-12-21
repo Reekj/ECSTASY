@@ -53,3 +53,22 @@
 @keyframes signalChromatic{0%,100%{translate:0 0;filter:drop-shadow(0 0 0 transparent)}20%{translate:5px -1px;filter:drop-shadow(-7px 1px 0 rgba(38,168,160,.48)) drop-shadow(5px -1px 0 rgba(255,75,0,.48))}55%{translate:-4px 0;filter:drop-shadow(5px -1px 0 rgba(38,168,160,.33)) drop-shadow(-4px 1px 0 rgba(255,75,0,.32))}}
 @keyframes signalTypeGhost{0%,100%{text-shadow:none}22%{text-shadow:-3px 1px 0 rgba(38,168,160,.65),3px -1px 0 rgba(255,75,0,.66)}59%{text-shadow:2px -1px 0 rgba(38,168,160,.46),-2px 1px 0 rgba(255,75,0,.42)}}
 @media(prefers-reduced-motion:reduce){.signal-glitch{display:none!important}.site-shell[data-signal-glitch="active"] :is(.artwork .tilt,.hero-mark img,.about-copy h2 img,.ticket-copy h2 img,.lineup-copy h2,.event-info h2,.hero-caption strong,.desktop-nav a,.perimeter-type,footer b){animation:none!important}}
+
+.capacity-form {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.capacity-form label {
+  font-size: 14px;
+  font-weight: 700;
+}
+.capacity-form input {
+  width: 9rem;
+  max-width: 100%;
+}
+
+@media (max-width: 600px) {
+  .capacity-form input {
+    width: 100%;
+  }
+}
