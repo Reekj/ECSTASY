@@ -145,7 +145,13 @@ test('WhatsApp requests update the ticket and manual approvals assign one ID per
     token:letter.repeat(64),ticketToken,privacy:true,whatsapp:true,quantity:3,amount:4500000,...overrides,
   });
   const pass=async()=>(await request('/api/ticket/'+ticketToken)).json();
-  assert.equal((await (await request('/api/tents/status')).json()).method,'whatsapp_transfer');
+  const offer=async()=>(await request('/api/tents/status')).json();
+  env.TENT_BREVO_WHATSAPP='0';
+  const emailOnly=await offer();
+  assert.equal(emailOnly.method,'whatsapp_transfer');
+  assert.equal(emailOnly.whatsapp,false);
+  env.TENT_BREVO_WHATSAPP='1';
+  assert.equal((await offer()).whatsapp,true);
   assert.equal((await checkout('f',{ticketToken:'0'.repeat(64)})).status,403);
   assert.equal((await checkout('f',{quantity:0})).status,400);
   assert.equal((await checkout('f',{amount:1500000})).status,409);

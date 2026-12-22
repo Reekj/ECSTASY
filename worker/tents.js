@@ -255,7 +255,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
     if (!salesOpen) return json({open:false});
     return json({
       open:true, name:offer.name, amount:offer.price, instructions:offer.instructions,
-      whatsapp:bankTransfer || whatsappEnabled(env), method:offer.method, maxQuantity:bankTransfer ? MAX_TENTS_PER_BOOKING : 1,
+      whatsapp:whatsappEnabled(env), method:offer.method, maxQuantity:bankTransfer ? MAX_TENTS_PER_BOOKING : 1,
     });
   }
   if (path === '/api/tents/checkout' && req.method === 'POST') {

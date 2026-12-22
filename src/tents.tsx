@@ -202,7 +202,7 @@ export function TentConfirmation() {
         <p className="preview-note">Save this private link and show your tent IDs at collection.</p>
       </> : booking.whatsappUrl ? <>
         <p><strong>{booking.quantity} {booking.quantity===1?'tent':'tents'}</strong> · Booking {booking.reference}</p>
-        <p>Send the prefilled WhatsApp message to get the organizer’s bank details. Your booking stays pending until the organizer confirms payment.</p>
+        <p>Send the prefilled WhatsApp message to get the organizer’s bank details. Once the organizer confirms payment, we’ll email your tent IDs to the address on your ticket.</p>
         <a className="solid" href={booking.whatsappUrl}>OPEN WHATSAPP</a>
         <button className="outline" onClick={()=>void copyLink()}>{copied?'LINK COPIED':'COPY PRIVATE BOOKING LINK'}</button>
         <p className="preview-note">Save this link to see your tent IDs once payment is approved.</p>
