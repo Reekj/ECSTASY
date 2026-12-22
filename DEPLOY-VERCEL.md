@@ -34,7 +34,7 @@ Local development (`npm run dev`) is unchanged and still uses the local SQLite f
 ## Tent checkout
 
 A confirmed ECSTASY ticket is required to buy a ₦15,000 tent. Buyers can
-open checkout from their pass or paste their private ticket link on `/tents`.
+open checkout from their pass or enter the ticket reference from their confirmation email on `/tents`.
 A verified payment creates a unique four-digit tent ID. Organizers can find
 purchases and export a CSV under **Tent bookings** in `/admin`.
 

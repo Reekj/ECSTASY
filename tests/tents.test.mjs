@@ -153,10 +153,13 @@ test('WhatsApp requests update the ticket and manual approvals assign one ID per
   env.TENT_BREVO_WHATSAPP='1';
   assert.equal((await offer()).whatsapp,true);
   assert.equal((await checkout('f',{ticketToken:'0'.repeat(64)})).status,403);
+  assert.equal((await checkout('f',{ticketToken:undefined,ticketReference:'EYC-0000000000'})).status,403);
+  assert.equal((await checkout('f',{ticketToken:undefined,ticketReference:'not a reference'})).status,400);
   assert.equal((await checkout('f',{quantity:0})).status,400);
   assert.equal((await checkout('f',{amount:1500000})).status,409);
   for(const letter of ['a','b']){
-    const response=await checkout(letter);
+    const proof=letter==='a'?{ticketToken:undefined,ticketReference:' eyc-0000001234 '}:{};
+    const response=await checkout(letter,proof);
     assert.equal(response.status,201);
     const booking=await response.json();
     assert.equal(booking.status,'pending');

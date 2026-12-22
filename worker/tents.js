@@ -3,6 +3,7 @@ import {hasReplyWindow,metaWhatsApp,sendWhatsApp,whatsappWebhook} from './whatsa
 
 const tokenPattern = /^[a-f0-9]{64}$/;
 const referencePattern = /^tent-[a-f0-9]{32}$/;
+const ticketReferencePattern = /^EYC-[A-F0-9]{10}$/;
 const reservedIds = `(SELECT COALESCE(SUM(COALESCE(m.quantity,1)),0)
   FROM tent_bookings b LEFT JOIN tent_manual_payments m ON b.token=m.booking_token
   WHERE b.status IN ('initializing','pending','paid','review'))`;
@@ -262,9 +263,11 @@ export async function tentAPI(req, env, ctx, path, helpers) {
     const input = await body(req);
     if (!salesOpen) return fail('Tent bookings are closed.', 503);
     if (typeof input.token !== 'string' || !tokenPattern.test(input.token)) return fail('Invalid booking request.');
-    if (typeof input.ticketToken !== 'string' || !tokenPattern.test(input.ticketToken)) {
-      return fail('Enter the private link from your ECSTASY ticket.');
-    }
+    const ticketToken = typeof input.ticketToken === 'string' && tokenPattern.test(input.ticketToken) ? input.ticketToken : null;
+    const ticketReference = typeof input.ticketReference === 'string' ? input.ticketReference.trim().toUpperCase() : '';
+    if (!ticketToken && !ticketReferencePattern.test(ticketReference)) return fail('Enter the ECSTASY ticket reference from your confirmation email.');
+    const ticketColumn = ticketToken ? 'token' : 'reference';
+    const ticketProof = ticketToken ?? ticketReference;
     if (input.privacy !== true || input.website) return fail('Accept the booking and contact information notice.');
     const quantity = bankTransfer ? input.quantity : 1;
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_TENTS_PER_BOOKING) {
@@ -286,11 +289,11 @@ export async function tentAPI(req, env, ctx, path, helpers) {
       INSERT INTO tent_bookings (token,payment_reference,ticket_reference,name,email,phone,whatsapp_opt_in,
         offer_name,instructions,amount_kobo,status,created_at,email_status,whatsapp_status)
       SELECT ?,?,reference,name,email,phone,?,?,?,?,?,?,?,?
-      FROM reservations WHERE token=? AND status='confirmed'
+      FROM reservations WHERE ${ticketColumn}=? AND status='confirmed'
         AND ${reservedIds} + ? <= 9999
       ON CONFLICT DO NOTHING`)
       .bind(input.token, reference, input.whatsapp === true ? 1 : 0, offer.name, offer.instructions, offer.price * quantity,
-        bankTransfer ? 'pending' : 'initializing', date(), emailStatus, whatsappStatus, input.ticketToken, quantity);
+        bankTransfer ? 'pending' : 'initializing', date(), emailStatus, whatsappStatus, ticketProof, quantity);
     if (bankTransfer) {
       const recordQuantity = env.DB.prepare(`INSERT INTO tent_manual_payments(booking_token,quantity)
         SELECT token,? FROM tent_bookings WHERE token=? AND payment_reference=?`)
@@ -301,9 +304,9 @@ export async function tentAPI(req, env, ctx, path, helpers) {
     }
     const row = await findBooking(env.DB, input.token);
     if (!row) {
-      const ticket = await env.DB.prepare("SELECT 1 FROM reservations WHERE token=? AND status='confirmed'")
-        .bind(input.ticketToken).first();
-      if (!ticket) return fail('This link does not match an active ECSTASY ticket.', 403);
+      const ticket = await env.DB.prepare(`SELECT 1 FROM reservations WHERE ${ticketColumn}=? AND status='confirmed'`)
+        .bind(ticketProof).first();
+      if (!ticket) return fail('This does not match an active ECSTASY ticket.', 403);
       return fail('No more tent IDs are available. Contact the organizer.', 409);
     }
     if (row.payment_reference !== reference) return json(publicBooking(row,env));

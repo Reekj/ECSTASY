@@ -85,9 +85,10 @@ export function TentCheckout() {
     if(busy||!offer?.open)return;
     setError('');
     const form=new FormData(event.currentTarget);
-    const ticketLink=String(form.get('ticketLink')||'').trim();
-    const ticketToken=passToken||ticketLink.match(/^https?:\/\/[^/]+\/ticket\/([a-f0-9]{64})\/?(?:[?#].*)?$/i)?.[1].toLowerCase();
-    if(!ticketToken){setError('Paste the private ticket link from your ECSTASY confirmation email.');return;}
+    const ticketReference=String(form.get('ticketReference')||'').trim().toUpperCase();
+    if(!passToken&&!/^EYC-[A-F0-9]{10}$/.test(ticketReference)){
+      setError('Enter the ECSTASY ticket reference from your confirmation email.');return;
+    }
     const count=Number(quantity);
     if(!Number.isInteger(count)||count<1||count>offer.maxQuantity){
       setError('Choose a number of tents between 1 and '+offer.maxQuantity+'.');
@@ -98,7 +99,7 @@ export function TentCheckout() {
     rememberCheckout(token);
     try {
       const result=await post<Booking>('/api/tents/checkout',{
-        token,ticketToken,quantity:count,
+        token,...(passToken?{ticketToken:passToken}:{ticketReference}),quantity:count,
         amount:offer.amount*count,privacy:form.has('privacy'),whatsapp:form.has('whatsapp'),website:form.get('website'),
       });
       if(result.checkoutUrl)location.assign(result.checkoutUrl);
@@ -123,8 +124,9 @@ export function TentCheckout() {
           <p>Using the ECSTASY pass you opened this page from.</p>
           <button className="outline" type="button" onClick={()=>setPassToken('')}>USE A DIFFERENT TICKET</button>
         </div> : <div className="tent-fields">
-          <label>Private ECSTASY ticket link<input name="ticketLink" type="url" autoComplete="off"
-            placeholder="Paste the link from your ticket email" required /></label>
+          <label>ECSTASY ticket reference<input name="ticketReference" type="text" autoComplete="off"
+            autoCapitalize="characters" spellCheck={false} placeholder="EYC-…" required /></label>
+          <small>Find the reference on your pass or in your ticket confirmation email.</small>
         </div>}
         {offer.method==='whatsapp_transfer'&&<div className="tent-fields">
           <label>Number of tents<input name="quantity" type="number" min={1} max={offer.maxQuantity} step={1}
