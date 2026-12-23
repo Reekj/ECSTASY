@@ -3,7 +3,7 @@ import {PDFDocument,StandardFonts,rgb} from 'pdf-lib';
 import {EVENT} from './event.js';
 import {LOGO_PNG_BASE64} from './logo.js';
 import {emailConfigured,sendEmail} from './email.js';
-import {tentAPI,tentAdmin,ticketTentBookings} from './tents.js';
+import {tentAPI,tentAdmin,tentBookingEmail,ticketTentBookings} from './tents.js';
 const headers = {'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow'};
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{...headers,'Content-Type':'application/json; charset=utf-8'}});
 const fail=(message,status=400)=>json({error:message},status);
@@ -102,7 +102,8 @@ async function delivery(env,row,origin,fetcher=fetch){
   if(!claimed.meta?.changes)return;
   try{
     const pdf=await ticketPDF(row);const url=origin+'/ticket/'+row.token;
-    const html='<div style="font-family:Arial,sans-serif;background:#dcecdf;padding:24px;color:#080808"><div style="background:#ff4b00;padding:24px"><h1 style="margin:0;font-size:38px">ECSTASY</h1><h2 style="margin:8px 0">YOU\'RE IN.</h2></div><p>Welcome, '+esc(row.name)+'. Your complimentary access pass is confirmed.</p><p><strong>Wednesday, 23 December 2026</strong><br>Lighthouse Beach, Tarkwa Bay, Lagos</p><p><strong>ARRIVE AT NIWA JETTY BEFORE 5 PM WAT.</strong><br>Join the boat transfer to Tarkwa Bay. Rave starts at 9 PM WAT. Late arrivals may miss transfer.</p><p>Ticket reference: '+esc(row.reference)+'</p><p><a style="display:inline-block;background:#080808;color:white;padding:14px 20px;text-decoration:none" href="'+esc(url)+'">VIEW YOUR TICKET</a></p><p>Your printable QR pass is attached. Keep it private and present it at entry.</p><p>ECSTASY RAVE · MUSIC. ART. PEOPLE. EXPERIENCE.</p></div>';
+    const html='<div style="font-family:Arial,sans-serif;background:#dcecdf;padding:24px;color:#080808"><div style="background:#ff4b00;padding:24px"><h1 style="margin:0;font-size:38px">ECSTASY</h1><h2 style="margin:8px 0">YOU\'RE IN.</h2></div><p>Welcome, '+esc(row.name)+'. Your complimentary access pass is confirmed.</p><p><strong>Wednesday, 23 December 2026</strong><br>Lighthouse Beach, Tarkwa Bay, Lagos</p><p><strong>ARRIVE AT NIWA JETTY BEFORE 5 PM WAT.</strong><br>Join the boat transfer to Tarkwa Bay. Rave starts at 9 PM WAT. Late arrivals may miss transfer.</p><p>Ticket reference: '+esc(row.reference)+'</p><p><a style="display:inline-block;background:#080808;color:white;padding:14px 20px;text-decoration:none" href="'+esc(url)+'">VIEW YOUR TICKET</a></p><p>Your printable QR pass is attached. Keep it private and present it at entry.</p>'+
+      tentBookingEmail(env)+'<p>ECSTASY RAVE · MUSIC. ART. PEOPLE. EXPERIENCE.</p></div>';
     const messageId=await sendEmail(env,{
       to:row.email,subject:"You're in — ECSTASY RAVE access pass",html,
       attachment:{filename:row.reference+'.pdf',content:toB64(pdf)},key:'ecstasy-'+row.id,

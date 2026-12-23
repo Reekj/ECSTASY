@@ -76,7 +76,7 @@ test('cancellation, CSV export and email sending payload (mock provider)',async(
  const t=(await(await book(env)).json()).ticket;
  const row=await env.DB.prepare('SELECT * FROM reservations WHERE token=?').bind(t.token).first();
  let calls=0;
- const mock=async(url,opts)=>{calls++;assert.equal(url,'https://api.resend.com/emails');const p=JSON.parse(opts.body);assert.deepEqual(p.to,[row.email]);assert.ok(p.html.includes('NIWA JETTY BEFORE 5 PM WAT'));assert.ok(p.attachments[0].content.startsWith('JVBER'));return new Response(JSON.stringify({id:'test-mail-id'}),{status:200})};
+ const mock=async(url,opts)=>{calls++;assert.equal(url,'https://api.resend.com/emails');const p=JSON.parse(opts.body);assert.deepEqual(p.to,[row.email]);assert.ok(p.html.includes('NIWA JETTY BEFORE 5 PM WAT'));assert.ok(!p.html.includes('Tent bookings are now open'));assert.ok(p.attachments[0].content.startsWith('JVBER'));return new Response(JSON.stringify({id:'test-mail-id'}),{status:200})};
  const mailEnv={...env,RESEND_API_KEY:'test',TICKET_FROM_EMAIL:'ECSTASY <test@example.com>'};
  await Promise.all([delivery(mailEnv,row,'https://event.example',mock),delivery(mailEnv,row,'https://event.example',mock)]);
  assert.equal(calls,1);
@@ -94,7 +94,8 @@ test('cancellation, CSV export and email sending payload (mock provider)',async(
 test('Brevo sends the pass and the organizer alert to multiple inboxes with independent retries',async t=>{
  const organizer='organizer@example.com';
  const coOrganizer='co-organizer@example.com';
- const env={...envFor(),BREVO_API_KEY:'test',BREVO_SENDER_EMAIL:'rave@example.com',TICKET_NOTIFY_EMAIL:`${organizer}, ${coOrganizer}, ORGANIZER@EXAMPLE.COM`};
+ const env={...envFor(),BREVO_API_KEY:'test',BREVO_SENDER_EMAIL:'rave@example.com',TICKET_NOTIFY_EMAIL:`${organizer}, ${coOrganizer}, ORGANIZER@EXAMPLE.COM`,
+  TENT_BOOKING_OPEN:'1',TENT_PAYMENT_METHOD:'whatsapp_transfer',TENT_PUBLIC_ORIGIN:'https://event.example'};
  t.after(()=>env.DB.close());
  const requests=[];
  let failAlert=true;
@@ -119,11 +120,18 @@ test('Brevo sends the pass and the organizer alert to multiple inboxes with inde
  assert.deepEqual(alert.bcc,[{email:coOrganizer}]);
  assert.equal(attendee.bcc,undefined);
  assert.ok(attendee.htmlContent.includes('/ticket/'+ticket.token));
+ assert.ok(attendee.htmlContent.includes(ticket.reference));
+ assert.match(attendee.htmlContent,/Tent bookings are now open/);
+ assert.match(attendee.htmlContent,/href="https:\/\/event\.example\/tents"/);
+ assert.match(attendee.htmlContent,/₦15,000\.00/);
+ assert.match(attendee.htmlContent,/Continue to WhatsApp/);
+ assert.match(attendee.htmlContent,/unique ID for each tent/);
  assert.equal(attendee.attachment[0].name,ticket.reference+'.pdf');
  assert.ok(attendee.attachment[0].content.startsWith('JVBER'));
  assert.ok(alert.htmlContent.includes(reg().name));
  assert.ok(alert.htmlContent.includes(ticket.reference));
  assert.ok(!alert.htmlContent.includes(ticket.token));
+ assert.ok(!alert.htmlContent.includes('Tent bookings are now open'));
  assert.equal(alert.attachment,undefined);
  assert.notEqual(alert.headers.idempotencyKey,attendee.headers.idempotencyKey);
 

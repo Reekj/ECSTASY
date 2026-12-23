@@ -29,6 +29,33 @@ function settings(env) {
   return {...TENT, origin, method:env.TENT_PAYMENT_METHOD || 'whatsapp_transfer'};
 }
 
+function openTentOffer(env) {
+  if (env.TENT_BOOKING_OPEN !== '1') return null;
+  const offer = settings(env);
+  if (!offer) return null;
+  if (offer.method === 'whatsapp_transfer') {
+    return env.VERCEL_ENV !== 'preview' || env.TENT_TEST_MODE === '1' ? offer : null;
+  }
+  const key = env.PAYSTACK_SECRET_KEY;
+  const matchingMode = env.VERCEL_ENV === 'production' ? key?.startsWith('sk_live_')
+    : env.VERCEL_ENV === 'preview' ? env.TENT_TEST_MODE === '1' && key?.startsWith('sk_test_')
+    : Boolean(key);
+  return offer.method === 'paystack' && matchingMode ? offer : null;
+}
+
+export function tentBookingEmail(env) {
+  const offer = openTentOffer(env);
+  if (offer?.method !== 'whatsapp_transfer') return '';
+  return `<h2>Tent bookings are now open</h2>
+    <p>Each tent costs <strong>${escape(formatPrice(offer.price))}</strong>. ${escape(offer.instructions)}</p>
+    <ol>
+      <li>Open the <a href="${escape(offer.origin + '/tents')}">ECSTASY tent booking page</a>.</li>
+      <li>Enter the ticket reference shown above and choose how many tents you want.</li>
+      <li>Select <strong>Continue to WhatsApp</strong> and tap <strong>Send</strong> on the prefilled message. An ECSTASY representative will share the bank transfer details and help complete your booking.</li>
+    </ol>
+    <p>Once we verify your payment, we’ll email you a unique ID for each tent.</p>`;
+}
+
 const wantsMeta = env => env.TENT_WHATSAPP_PROVIDER === 'meta';
 const whatsappEnabled = env => wantsMeta(env)
   ? Boolean(metaWhatsApp(env))
@@ -222,15 +249,8 @@ async function validSignature(req, raw, env) {
 
 export async function tentAPI(req, env, ctx, path, helpers) {
   const {json, fail, body, bytesHex, rateLimit} = helpers;
-  const offer = settings(env);
-  const key = env.PAYSTACK_SECRET_KEY;
-  const matchingMode = env.VERCEL_ENV === 'production' ? key?.startsWith('sk_live_')
-    : env.VERCEL_ENV === 'preview' ? env.TENT_TEST_MODE === '1' && key?.startsWith('sk_test_')
-    : Boolean(key);
+  const offer = openTentOffer(env);
   const bankTransfer = offer?.method === 'whatsapp_transfer';
-  const salesOpen = env.TENT_BOOKING_OPEN === '1' && offer &&
-    (bankTransfer ? (env.VERCEL_ENV !== 'preview' || env.TENT_TEST_MODE === '1')
-      : offer.method === 'paystack' && matchingMode);
   if (path === '/api/tents/whatsapp-webhook') {
     const config = wantsMeta(env) && metaWhatsApp(deliveryEnvironment(env));
     return whatsappWebhook(req,env,config,helpers,async (code,phone,timestamp)=>{
@@ -253,7 +273,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
     });
   }
   if (path === '/api/tents/status' && req.method === 'GET') {
-    if (!salesOpen) return json({open:false});
+    if (!offer) return json({open:false});
     return json({
       open:true, name:offer.name, amount:offer.price, instructions:offer.instructions,
       whatsapp:whatsappEnabled(env), method:offer.method, maxQuantity:bankTransfer ? MAX_TENTS_PER_BOOKING : 1,
@@ -261,7 +281,7 @@ export async function tentAPI(req, env, ctx, path, helpers) {
   }
   if (path === '/api/tents/checkout' && req.method === 'POST') {
     const input = await body(req);
-    if (!salesOpen) return fail('Tent bookings are closed.', 503);
+    if (!offer) return fail('Tent bookings are closed.', 503);
     if (typeof input.token !== 'string' || !tokenPattern.test(input.token)) return fail('Invalid booking request.');
     const ticketToken = typeof input.ticketToken === 'string' && tokenPattern.test(input.ticketToken) ? input.ticketToken : null;
     const ticketReference = typeof input.ticketReference === 'string' ? input.ticketReference.trim().toUpperCase() : '';
