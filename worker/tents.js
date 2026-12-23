@@ -4,6 +4,7 @@ import {hasReplyWindow,metaWhatsApp,sendWhatsApp,whatsappWebhook} from './whatsa
 const tokenPattern = /^[a-f0-9]{64}$/;
 const referencePattern = /^tent-[a-f0-9]{32}$/;
 const ticketReferencePattern = /^EYC-[A-F0-9]{10}$/;
+const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const reservedIds = `(SELECT COALESCE(SUM(COALESCE(m.quantity,1)),0)
   FROM tent_bookings b LEFT JOIN tent_manual_payments m ON b.token=m.booking_token
   WHERE b.status IN ('initializing','pending','paid','review'))`;
@@ -120,7 +121,7 @@ async function paystack(env, path, data) {
   return result.data;
 }
 
-async function deliver(env, row, origin, channel) {
+async function deliver(env, row, origin, channel, resendId) {
   if (channel === 'whatsapp' && !row.whatsapp_opt_in) return;
   env = deliveryEnvironment(env, row);
   const configured = channel === 'email' ? emailConfigured(env) : whatsappEnabled(env) && (!wantsMeta(env) || row.quantity != null);
@@ -134,10 +135,16 @@ async function deliver(env, row, origin, channel) {
   // Claim the channel before contacting the provider. A network timeout may mean
   // the provider received it, so expose the error for an explicit organizer retry.
   const started = date();
-  const claimed = await env.DB.prepare(`UPDATE tent_bookings
-    SET ${channel}_status='sending', ${channel}_updated_at=?
-    WHERE token=? AND status='paid' AND ${channel}_status IN ('pending','not_configured','waiting_for_whatsapp')`)
-    .bind(started, row.token).run();
+  const claim = resendId
+    ? env.DB.prepare(`UPDATE tent_bookings SET email_status='sending', email_updated_at=?
+        WHERE token=? AND status='paid' AND tent_number IS NOT NULL
+          AND email_status=? AND email_updated_at IS ?
+          AND (email_status<>'sending' OR email_updated_at<?)`)
+      .bind(started, row.token, row.email_status, row.email_updated_at, new Date(Date.now()-120000).toISOString())
+    : env.DB.prepare(`UPDATE tent_bookings SET ${channel}_status='sending', ${channel}_updated_at=?
+        WHERE token=? AND status='paid' AND ${channel}_status IN ('pending','not_configured','waiting_for_whatsapp')`)
+      .bind(started, row.token);
+  const claimed = await claim.run();
   if (!claimed.meta.changes) return;
   const ids = idsFor(row).join(', ');
   const quantity = quantityOf(row);
@@ -148,7 +155,8 @@ async function deliver(env, row, origin, channel) {
     if (channel === 'email') {
       await sendEmail(env, {
         to:row.email, subject:(env.VERCEL_ENV === 'preview' ? '[TEST] ' : '') +
-          'ECSTASY RAVE tent booking confirmed · ' + row.payment_reference, key:'tent-' + row.payment_reference,
+          'ECSTASY RAVE tent booking confirmed · ' + row.payment_reference,
+        key:'tent-' + row.payment_reference + (resendId ? '-resend-' + resendId : ''),
         html:`<h1>Your ECSTASY tent booking is confirmed</h1><p>Thanks for booking, ${escape(row.name)}.</p>
           <p>Booking ${escape(row.payment_reference)}<br>${quantity} ${quantity === 1 ? 'tent' : 'tents'}<br>
           <strong>${quantity === 1 ? 'Tent ID' : 'Tent IDs'} ${ids}</strong><br>Paid ${escape(amount)}</p>
@@ -183,6 +191,7 @@ async function deliver(env, row, origin, channel) {
   await env.DB.prepare(`UPDATE tent_bookings SET ${channel}_status=?, ${channel}_updated_at=?
     WHERE token=? AND ${channel}_status='sending' AND ${channel}_updated_at=?`)
     .bind(status, meta ? started : date(), row.token, started).run();
+  return status;
 }
 
 async function fulfill(env, row, transaction, origin, ctx) {
@@ -444,6 +453,16 @@ export async function tentAdmin(req, env, ctx, path, {json, fail, body, headers,
     if (row.status !== 'paid' || (channel === 'whatsapp' && !row.whatsapp_opt_in)) return fail('This message cannot be sent.', 409);
     const deliveryEnv = deliveryEnvironment(env, row);
     if (channel === 'email' ? !emailConfigured(deliveryEnv) : !whatsappEnabled(deliveryEnv)) return fail('This channel is not configured for this recipient.', 503);
+    if (channel === 'email') {
+      if (row.tent_number == null) return fail('This booking has no assigned tent IDs.', 409);
+      if (data.requestId !== undefined && (typeof data.requestId !== 'string' || !requestIdPattern.test(data.requestId))) {
+        return fail('Invalid email resend request.', 400);
+      }
+      const status = await deliver(env, row, originFor(req, env), 'email', data.requestId ?? crypto.randomUUID());
+      if (!status) return fail('An email send is already in progress. Refresh the booking before retrying.', 409);
+      if (status === 'failed') return fail('The email provider did not accept the resend. Try again from this booking.', 502);
+      return json({status, tentIds:idsFor(row)});
+    }
     const stale = new Date(Date.now() - 120000).toISOString();
     await env.DB.prepare(`UPDATE tent_bookings SET ${channel}_status='pending' WHERE token=? AND
       (${channel}_status IN ('failed','not_configured') OR (${channel}_status='sending' AND ${channel}_updated_at<?))`)

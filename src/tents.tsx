@@ -248,10 +248,10 @@ export function AdminTents() {
     try {
       const result=await post<{status:string,tentIds?:string[]}>('/api/admin/tents/'+id+'/'+channel,payload);
       setNotice(channel==='approve-transfer' ? 'Payment approved. Tent IDs '+result.tentIds?.join(', ')+' assigned.'
-        : (channel==='verify'?'Payment':channel==='email'?'Email':'WhatsApp')+' status · '+result.status.replaceAll('_',' '));
-      await refresh();
+        : channel==='email' ? 'Confirmation email submitted for delivery with tent IDs '+result.tentIds?.join(', ')+'.'
+          : (channel==='verify'?'Payment':'WhatsApp')+' status · '+result.status.replaceAll('_',' '));
     } catch(e) { setError(errorText(e)); }
-    finally { setBusy(false); }
+    finally { await refresh(); setBusy(false); }
   }
   return <section id="tent-records" aria-labelledby="tent-records-title">
     <div className="admin-heading attendee-heading">
@@ -289,7 +289,8 @@ export function AdminTents() {
               <button type="submit" disabled={busy}>Approve and assign tent IDs</button>
             </form>
           </details>}
-          {row.status==='paid'&&data?.email&&['pending','sending','failed','not_configured'].includes(row.email_status)&&<button disabled={busy} onClick={()=>void action(row.id,'email')}>Retry email</button>}
+          {row.status==='paid'&&data?.email&&row.tent_ids.length>0&&<button disabled={busy}
+            onClick={()=>void action(row.id,'email',{requestId:crypto.randomUUID()})}>Resend confirmation email</button>}
           {row.status==='paid'&&data?.whatsapp&&['pending','sending','failed','not_configured'].includes(row.whatsapp_status)&&<button disabled={busy} onClick={()=>void action(row.id,'whatsapp')}>Retry WhatsApp</button>}
         </div></td>
       </tr>)}

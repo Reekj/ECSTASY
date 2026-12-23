@@ -139,6 +139,7 @@ test('WhatsApp requests update the ticket and manual approvals assign one ID per
   }),env);
   const urls=['a','b'].map(letter=>'/api/tents/'+letter.repeat(64));
   const destinations=['a','b'].map(letter=>'/api/admin/tents/'+letter.repeat(64)+'/approve-transfer');
+  const resendEmail=letter=>'/api/admin/tents/'+letter.repeat(64)+'/email';
   const credit={bankReference:'BANK-CREDIT-00001',creditConfirmed:true};
 
   const checkout=(letter,overrides={})=>request('/api/tents/checkout',{
@@ -177,6 +178,7 @@ test('WhatsApp requests update the ticket and manual approvals assign one ID per
   assert.equal(pending.length,2);
   assert.ok(pending.every(booking=>booking.status==='pending'&&booking.quantity===3&&booking.tentIds.length===0));
   assert.equal(sent.length,0);
+  assert.equal((await request(resendEmail('a'),{},true)).status,409);
   assert.equal((await request(destinations[0],credit)).status,401);
   assert.equal((await request(destinations[0],{...credit,creditConfirmed:false},true)).status,400);
   assert.equal((await (await request(urls[0]+'/verify',{})).json()).status,'pending');
@@ -212,6 +214,18 @@ test('WhatsApp requests update the ticket and manual approvals assign one ID per
   assert.equal((await request(destinations[loser],{...credit,bankReference:'BANK-CREDIT-00002'},true)).status,200);
   assert.equal(sent.length,4);
   assert.match(sent.find(message=>message.subject?.startsWith('[TEST]')).htmlContent,/Tent IDs 0004, 0005, 0006/);
+  const originalEmail=sent.find(message=>message.subject?.startsWith('[TEST]'));
+  const resendPath=resendEmail(['a','b'][loser]);
+  const resend={requestId:'9c65c72f-9bc7-4b5d-8f7e-b3069ec21068'};
+  assert.equal((await request(resendPath,resend)).status,401);
+  const resends=await Promise.all([request(resendPath,resend,true),request(resendPath,resend,true)]);
+  assert.deepEqual(resends.map(response=>response.status).sort(),[200,409]);
+  assert.deepEqual(await resends.find(response=>response.ok).json(),{status:'submitted',tentIds:['0004','0005','0006']});
+  assert.equal(sent.length,5);
+  assert.deepEqual(sent[4].to,originalEmail.to);
+  assert.equal(sent[4].htmlContent,originalEmail.htmlContent);
+  assert.notEqual(sent[4].headers.idempotencyKey,originalEmail.headers.idempotencyKey);
+  assert.deepEqual((await (await request(urls[loser])).json()).tentIds,['0004','0005','0006']);
   const tickets=(await pass()).tentBookings;
   assert.ok(tickets.every(booking=>booking.status==='paid'));
   assert.deepEqual(tickets.flatMap(booking=>booking.tentIds).sort(),['0001','0002','0003','0004','0005','0006']);
